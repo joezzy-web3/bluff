@@ -28,3 +28,6 @@ yarn.lock
 .env
 .env.*
 !.env.example
+
+# deploy parameters for the real testnet deploy (addresses only, kept local)
+ignition/parameters/bscTestnet.json

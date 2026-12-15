@@ -41,6 +41,15 @@ export default defineConfig({
       chainId: 31337,
       url: 'http://127.0.0.1:8545',
     },
+    bscTestnet: {
+      type: 'http',
+      chainType: 'l1',
+      chainId: 97,
+      url: 'https://data-seed-prebsc-1-s1.bnbchain.org:8545',
+      // Read from the encrypted Hardhat keystore (npx hardhat keystore set BSC_TESTNET_PRIVATE_KEY),
+      // never from a file in the repo.
+      accounts: [configVariable('BSC_TESTNET_PRIVATE_KEY')],
+    },
     sepolia: {
       type: 'http',
       chainType: 'l1',

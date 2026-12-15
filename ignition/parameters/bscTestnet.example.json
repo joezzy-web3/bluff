@@ -1,0 +1,8 @@
+{
+  "BluffVaultModule": {
+    "token": "0xbD875FBC6048461f703691793049Da082CeF9e78",
+    "guardians": ["0xGUARDIAN_1", "0xGUARDIAN_2", "0xGUARDIAN_3"],
+    "recovery": "0xRECOVERY",
+    "contacts": ["0xCONTACT"]
+  }
+}

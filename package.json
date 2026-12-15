@@ -34,6 +34,7 @@
     "clean": "rimraf ./artifacts ./cache ./coverage ./dist ./ignition/deployments ./*.tsbuildinfo",
     "compile": "hardhat build",
     "deploy:localhost": "hardhat ignition deploy --network localhost ignition/modules/FHECounter.ts",
+    "deploy:bsc-testnet": "hardhat ignition deploy --network bscTestnet ignition/modules/BluffVault.ts --parameters ignition/parameters/bscTestnet.json",
     "deploy:sepolia": "hardhat ignition deploy --network sepolia ignition/modules/FHECounter.ts",
     "lint": "npm run lint:ts && npm run prettier:check",
     "lint:ts": "eslint .",
