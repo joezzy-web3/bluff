@@ -4,20 +4,29 @@ export const REAL = 111111111111111111111111111111n;
 export const DURESS = 222222222222222222222222222222n;
 export const H = 3600;
 export const DAY = 86_400n;
+export const HOUR = 3_600n;
 
 /** One fresh local chain plus the helpers every Bluff test uses. */
 export async function createFixture() {
   const { fhevm, viem } = await network.create();
-  const [owner, guardian, bob] = await viem.getWalletClients();
+  const [owner, guardian, guardian2, guardian3, bob, rescue, mallory] = await viem.getWalletClients();
+  const guardians = [guardian, guardian2, guardian3];
   const publicClient = await viem.getPublicClient();
   const testClient = await viem.getTestClient();
 
-  async function deployFunded(balance = 1000n, capDay = 1_000_000n, capWindow = 10_000_000n) {
+  async function deployFunded(
+    balance = 1000n,
+    capDay = 1_000_000n,
+    capWindow = 10_000_000n,
+    holds: readonly [bigint, bigint, bigint] = [48n * HOUR, 6n * HOUR, 7n * DAY],
+  ) {
     const token = await viem.deployContract('MockConfidentialToken');
     const vault = await viem.deployContract('BluffVault', [
       token.address,
       owner.account.address,
-      [guardian.account.address],
+      guardians.map((g) => g.account.address),
+      rescue.account.address,
+      ...holds,
     ]);
     const who = { contractAddress: vault.address, userAddress: owner.account.address };
     const v = await fhevm.helpers.encryptUint256({ value: REAL, ...who });
@@ -84,11 +93,27 @@ export async function createFixture() {
     await vault.write.release();
   }
 
+  /** Decrypts an account's confidential token balance as that account. */
+  async function balanceOf(token: Awaited<ReturnType<typeof deployFunded>>['token'], account: `0x${string}`) {
+    return fhevm.helpers.decryptUint64({
+      euint64: await token.read.confidentialBalanceOf([account]),
+      contractAddress: token.address,
+      userAddress: account,
+    });
+  }
+
   return {
     fhevm,
+    viem,
     owner,
     guardian,
+    guardian2,
+    guardian3,
+    guardians,
     bob,
+    rescue,
+    mallory,
+    balanceOf,
     deployFunded,
     request,
     latchAsGuardian,

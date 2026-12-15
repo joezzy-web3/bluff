@@ -10,17 +10,27 @@ interface IConfidentialToken {
     function confidentialTransfer(address to, euint64 amount) external returns (euint64);
 }
 
-/// @title Bluff vault, v0.2
+/// @title Bluff vault, v0.3
 /// @notice The credential decides only whether the alarm is raised; it never changes the payout.
-/// v0.2 scope: setup, request, hold, release, latch, daily and rolling ceilings. Recovery and alerts come next.
+/// v0.3 scope: core, ceilings, owner-chosen holds and 2-of-3 guardian governance. Alerts come next.
 contract BluffVault is ZamaBscConfig {
-    uint64 public constant HOLD_NEW = 48 hours;
-    uint64 public constant HOLD_SEASONED = 6 hours;
-    uint64 public constant SEASONING = 7 days;
+    // Bounds the owner chooses within. The hold is the alarm's window, so it has a floor.
+    uint64 public constant MIN_HOLD_NEW = 24 hours;
+    uint64 public constant MAX_HOLD_NEW = 7 days;
+    uint64 public constant MIN_HOLD_SEASONED = 1 hours;
+    uint64 public constant MIN_SEASONING = 1 days;
+    uint64 public constant MAX_SEASONING = 90 days;
+    uint64 public constant GOVERNANCE_DELAY = 72 hours;
 
     IConfidentialToken public immutable token;
-    address public immutable owner;
-    address[] private _guardians;
+    address public owner;
+    address public recovery; // the only destination a guardian sweep can reach
+    address[] private _guardians; // exactly 3
+    uint64 public guardianEpoch; // bumps when a guardian is replaced; older proposals go stale
+
+    uint64 public holdNew;
+    uint64 public holdSeasoned;
+    uint64 public seasoning;
 
     euint256 private _verifier; // contract-only: no account is ever granted access
     ebool private _latch; // guardians only: the owner never gets access
@@ -38,6 +48,38 @@ contract BluffVault is ZamaBscConfig {
     euint64 private _capWindow; // P: ceiling over any rolling 30 x 24 hours
     uint64 public pendingDay; // release day the pending payout is reserved on
 
+    /// @dev Guardian actions. The first three are for after an incident and take effect at the
+    /// second approval; the rest wait GOVERNANCE_DELAY so a coerced change cannot land quickly.
+    enum Action {
+        CancelPending,
+        Sweep,
+        ResetLatch,
+        SetCaps,
+        SetHolds,
+        RotateCredential,
+        RotateOwner,
+        SetRecovery,
+        ReplaceGuardian
+    }
+
+    struct Proposal {
+        Action action;
+        uint64 epoch;
+        uint64 readyAt;
+        uint8 approvals;
+        bool executed;
+        address addr;
+        uint64 n1;
+        uint64 n2;
+        uint64 n3;
+        euint64 e1;
+        euint64 e2;
+        euint256 ev;
+    }
+
+    Proposal[] private _proposals;
+    mapping(uint256 => mapping(address => bool)) public approvedBy;
+
     bool public isSetup;
     bool public hasPending;
     address public pendingTo;
@@ -46,6 +88,11 @@ contract BluffVault is ZamaBscConfig {
 
     event Requested(address indexed to, uint64 releaseAt);
     event Released(address indexed to);
+    event Cancelled(address indexed to);
+    event Swept(address indexed to);
+    event Proposed(uint256 indexed id, Action action, address indexed proposer);
+    event Approved(uint256 indexed id, address indexed guardian);
+    event Executed(uint256 indexed id, Action action);
 
     error NotOwner();
     error NotSetup();
@@ -54,16 +101,54 @@ contract BluffVault is ZamaBscConfig {
     error NothingPending();
     error TooEarly();
     error BadRecipient();
+    error BadConfig();
+    error NotGuardian();
+    error BadProposal();
+    error AlreadyApproved();
+    error AlreadyExecuted();
+    error NotReady();
+    error StaleProposal();
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
         _;
     }
 
-    constructor(address token_, address owner_, address[] memory guardians_) {
+    modifier onlyGuardian() {
+        if (!isGuardian(msg.sender)) revert NotGuardian();
+        _;
+    }
+
+    constructor(
+        address token_,
+        address owner_,
+        address[] memory guardians_,
+        address recovery_,
+        uint64 holdNew_,
+        uint64 holdSeasoned_,
+        uint64 seasoning_
+    ) {
+        if (token_ == address(0) || owner_ == address(0) || recovery_ == address(0)) revert BadConfig();
+        if (guardians_.length != 3) revert BadConfig();
+        for (uint256 i = 0; i < 3; i++) {
+            address g = guardians_[i];
+            if (g == address(0) || g == owner_) revert BadConfig();
+            for (uint256 j = 0; j < i; j++) if (guardians_[j] == g) revert BadConfig();
+        }
+        _checkHolds(holdNew_, holdSeasoned_, seasoning_);
         token = IConfidentialToken(token_);
         owner = owner_;
+        recovery = recovery_;
         _guardians = guardians_;
+        holdNew = holdNew_;
+        holdSeasoned = holdSeasoned_;
+        seasoning = seasoning_;
+    }
+
+    function _checkHolds(uint64 holdNew_, uint64 holdSeasoned_, uint64 seasoning_) private pure {
+        if (holdNew_ < MIN_HOLD_NEW || holdNew_ > MAX_HOLD_NEW) revert BadConfig();
+        if (holdSeasoned_ < MIN_HOLD_SEASONED || holdSeasoned_ > holdNew_) revert BadConfig();
+        if (seasoning_ < MIN_SEASONING || seasoning_ > MAX_SEASONING) revert BadConfig();
     }
 
     /// @notice One-time setup: the encrypted credential verifier and the two encrypted ceilings.
@@ -137,9 +222,9 @@ contract BluffVault is ZamaBscConfig {
     function _schedule(address to) private {
         uint64 nowTs = uint64(block.timestamp);
         uint64 seen = firstSeen[to];
-        bool seasoned = seen != 0 && nowTs - seen >= SEASONING;
+        bool seasoned = seen != 0 && nowTs - seen >= seasoning;
         if (seen == 0) firstSeen[to] = nowTs;
-        releaseAt = nowTs + (seasoned ? HOLD_SEASONED : HOLD_NEW);
+        releaseAt = nowTs + (seasoned ? holdSeasoned : holdNew);
         pendingTo = to;
         hasPending = true;
     }
@@ -243,6 +328,206 @@ contract BluffVault is ZamaBscConfig {
         }
         _window = FHE.sub(_window, expiring[0]);
         FHE.allowThis(_window);
+    }
+
+    // ---------- guardian governance: 2-of-3, plain and public (used after an incident) ----------
+
+    /// @notice CancelPending, Sweep or ResetLatch: no parameters, effective at the second approval.
+    function proposeAction(Action action) external onlyGuardian returns (uint256 id) {
+        if (action != Action.CancelPending && action != Action.Sweep && action != Action.ResetLatch) {
+            revert BadProposal();
+        }
+        id = _newProposal(action);
+    }
+
+    /// @notice New encrypted ceilings X and P, submitted by a guardian.
+    function proposeCaps(
+        externalEuint64 encCapDay,
+        bytes calldata capDayProof,
+        externalEuint64 encCapWindow,
+        bytes calldata capWindowProof
+    ) external onlyGuardian returns (uint256 id) {
+        id = _newProposal(Action.SetCaps);
+        Proposal storage p = _proposals[id];
+        p.e1 = FHE.fromExternal(encCapDay, capDayProof);
+        p.e2 = FHE.fromExternal(encCapWindow, capWindowProof);
+        FHE.allowThis(p.e1);
+        FHE.allowThis(p.e2);
+    }
+
+    function proposeHolds(uint64 holdNew_, uint64 holdSeasoned_, uint64 seasoning_)
+        external
+        onlyGuardian
+        returns (uint256 id)
+    {
+        _checkHolds(holdNew_, holdSeasoned_, seasoning_);
+        id = _newProposal(Action.SetHolds);
+        Proposal storage p = _proposals[id];
+        p.n1 = holdNew_;
+        p.n2 = holdSeasoned_;
+        p.n3 = seasoning_;
+    }
+
+    /// @notice Only the owner knows the new passphrase, so the owner proposes; guardians approve.
+    function proposeCredential(externalEuint256 encVerifier, bytes calldata proof)
+        external
+        onlyOwner
+        returns (uint256 id)
+    {
+        id = _newProposal(Action.RotateCredential);
+        Proposal storage p = _proposals[id];
+        p.ev = FHE.fromExternal(encVerifier, proof);
+        FHE.allowThis(p.ev);
+    }
+
+    function proposeOwner(address newOwner) external onlyGuardian returns (uint256 id) {
+        if (newOwner == address(0) || isGuardian(newOwner)) revert BadProposal();
+        id = _newProposal(Action.RotateOwner);
+        _proposals[id].addr = newOwner;
+    }
+
+    function proposeRecovery(address newRecovery) external onlyGuardian returns (uint256 id) {
+        if (newRecovery == address(0) || newRecovery == address(this)) revert BadProposal();
+        id = _newProposal(Action.SetRecovery);
+        _proposals[id].addr = newRecovery;
+    }
+
+    function proposeGuardian(uint64 index, address newGuardian) external onlyGuardian returns (uint256 id) {
+        if (index >= 3 || newGuardian == address(0) || newGuardian == owner || isGuardian(newGuardian)) {
+            revert BadProposal();
+        }
+        id = _newProposal(Action.ReplaceGuardian);
+        _proposals[id].n1 = index;
+        _proposals[id].addr = newGuardian;
+    }
+
+    function approve(uint256 id) external onlyGuardian {
+        Proposal storage p = _live(id);
+        if (approvedBy[id][msg.sender]) revert AlreadyApproved();
+        _approve(id, p);
+    }
+
+    /// @notice Anyone can execute once two guardians approved and any delay has passed.
+    function execute(uint256 id) external {
+        Proposal storage p = _live(id);
+        if (p.approvals < 2 || block.timestamp < p.readyAt) revert NotReady();
+        p.executed = true;
+        Action a = p.action;
+        if (a == Action.CancelPending) _cancelPending();
+        else if (a == Action.Sweep) _sweep();
+        else if (a == Action.ResetLatch) _resetLatch();
+        else if (a == Action.SetCaps) _setCaps(p.e1, p.e2);
+        else if (a == Action.SetHolds) {
+            holdNew = p.n1;
+            holdSeasoned = p.n2;
+            seasoning = p.n3;
+        } else if (a == Action.RotateCredential) {
+            _verifier = p.ev;
+            FHE.allowThis(_verifier);
+        } else if (a == Action.RotateOwner) _setOwner(p.addr);
+        else if (a == Action.SetRecovery) recovery = p.addr;
+        else {
+            _guardians[p.n1] = p.addr;
+            guardianEpoch++;
+        }
+        emit Executed(id, a);
+    }
+
+    function _newProposal(Action action) private returns (uint256 id) {
+        id = _proposals.length;
+        Proposal storage p = _proposals.push();
+        p.action = action;
+        p.epoch = guardianEpoch;
+        emit Proposed(id, action, msg.sender);
+        if (isGuardian(msg.sender)) _approve(id, p);
+    }
+
+    function _live(uint256 id) private view returns (Proposal storage p) {
+        if (id >= _proposals.length) revert BadProposal();
+        p = _proposals[id];
+        if (p.executed) revert AlreadyExecuted();
+        if (p.epoch != guardianEpoch) revert StaleProposal();
+    }
+
+    function _approve(uint256 id, Proposal storage p) private {
+        approvedBy[id][msg.sender] = true;
+        p.approvals++;
+        emit Approved(id, msg.sender);
+        if (p.approvals == 2) {
+            bool immediate = p.action == Action.CancelPending ||
+                p.action == Action.Sweep ||
+                p.action == Action.ResetLatch;
+            p.readyAt = uint64(block.timestamp) + (immediate ? 0 : GOVERNANCE_DELAY);
+        }
+    }
+
+    /// @dev Typo cancel: the payout never left, so it returns to available funds and its
+    /// reservation is removed only if the bucket still holds that day (invariant C).
+    function _cancelPending() private {
+        if (!hasPending) revert NothingPending();
+        _removeFromBucket(pendingDay, _pending);
+        address to = pendingTo;
+        _pending = FHE.asEuint64(0);
+        FHE.allowThis(_pending);
+        hasPending = false;
+        pendingTo = address(0);
+        releaseAt = 0;
+        pendingDay = 0;
+        emit Cancelled(to);
+    }
+
+    /// @dev Moves exactly balance minus pending to the committed recovery address (invariant D).
+    function _sweep() private {
+        euint64 sweepable = FHE.sub(token.confidentialBalanceOf(address(this)), _pending);
+        FHE.allowTransient(sweepable, address(token));
+        euint64 sent = token.confidentialTransfer(recovery, sweepable);
+        FHE.allow(sent, recovery);
+        emit Swept(recovery);
+    }
+
+    function _resetLatch() private {
+        _latch = FHE.asEbool(false);
+        FHE.allowThis(_latch);
+        for (uint256 i = 0; i < _guardians.length; i++) {
+            FHE.allow(_latch, _guardians[i]);
+        }
+    }
+
+    /// @dev New ceilings apply to later requests; a pending payout can only be clamped down at release.
+    function _setCaps(euint64 capDay, euint64 capWindow) private {
+        _capDay = capDay;
+        _capWindow = capWindow;
+        FHE.allowThis(_capDay);
+        FHE.allowThis(_capWindow);
+        FHE.allow(_capDay, owner);
+        FHE.allow(_capWindow, owner);
+    }
+
+    function _setOwner(address newOwner) private {
+        owner = newOwner;
+        FHE.allow(_capDay, newOwner);
+        FHE.allow(_capWindow, newOwner);
+        FHE.allow(_pending, newOwner);
+    }
+
+    function isGuardian(address account) public view returns (bool) {
+        for (uint256 i = 0; i < _guardians.length; i++) {
+            if (_guardians[i] == account) return true;
+        }
+        return false;
+    }
+
+    function proposalCount() external view returns (uint256) {
+        return _proposals.length;
+    }
+
+    function proposalInfo(uint256 id)
+        external
+        view
+        returns (Action action, uint64 epoch, uint64 readyAt, uint8 approvals, bool executed, address addr)
+    {
+        Proposal storage p = _proposals[id];
+        return (p.action, p.epoch, p.readyAt, p.approvals, p.executed, p.addr);
     }
 
     /// @notice Ciphertext handles only; decrypting needs an ACL grant.
