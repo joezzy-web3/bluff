@@ -1,72 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { network } from 'hardhat';
+import { createFixture, DURESS, H, REAL } from './helpers/fixture.js';
 
-const REAL = 111111111111111111111111111111n;
-const DURESS = 222222222222222222222222222222n;
-const H = 3600;
-
-void describe('BluffVault v0', async function () {
-  const { fhevm, viem } = await network.create();
-  const [owner, guardian, bob] = await viem.getWalletClients();
-  const publicClient = await viem.getPublicClient();
-  const testClient = await viem.getTestClient();
-
-  async function deployFunded(balance = 1000n) {
-    const token = await viem.deployContract('MockConfidentialToken');
-    const vault = await viem.deployContract('BluffVault', [
-      token.address,
-      owner.account.address,
-      [guardian.account.address],
-    ]);
-    const v = await fhevm.helpers.encryptUint256({
-      value: REAL,
-      contractAddress: vault.address,
-      userAddress: owner.account.address,
-    });
-    await vault.write.setup([v.externalEuint256, v.inputProof]);
-    await token.write.mint([vault.address, balance]);
-    return { token, vault };
-  }
-
-  type Vault = Awaited<ReturnType<typeof deployFunded>>['vault'];
-
-  async function request(vault: Vault, to: `0x${string}`, amount: bigint, secret: bigint) {
-    const a = await fhevm.helpers.encryptUint64({
-      value: amount,
-      contractAddress: vault.address,
-      userAddress: owner.account.address,
-    });
-    const s = await fhevm.helpers.encryptUint256({
-      value: secret,
-      contractAddress: vault.address,
-      userAddress: owner.account.address,
-    });
-    const hash = await vault.write.request([to, a.externalEuint64, a.inputProof, s.externalEuint256, s.inputProof]);
-    return publicClient.waitForTransactionReceipt({ hash });
-  }
-
-  async function latchAsGuardian(vault: Vault) {
-    return fhevm.helpers.decryptBool({
-      ebool: await vault.read.latchHandle(),
-      contractAddress: vault.address,
-      userAddress: guardian.account.address,
-    });
-  }
-
-  async function pendingAsOwner(vault: Vault) {
-    return fhevm.helpers.decryptUint64({
-      euint64: await vault.read.pendingHandle(),
-      contractAddress: vault.address,
-      userAddress: owner.account.address,
-    });
-  }
-
-  async function wait(seconds: number) {
-    await testClient.increaseTime({ seconds });
-    await testClient.mine({ blocks: 1 });
-  }
+void describe('BluffVault core', async function () {
+  const { fhevm, owner, bob, deployFunded, request, latchAsGuardian, pendingAsOwner, wait } = await createFixture();
 
   void it('real passphrase: payout reserved, alarm stays off', async function () {
     const { vault } = await deployFunded();
@@ -162,16 +100,9 @@ void describe('BluffVault v0', async function () {
 
   void it('only the owner can request', async function () {
     const { vault } = await deployFunded();
-    const a = await fhevm.helpers.encryptUint64({
-      value: 1n,
-      contractAddress: vault.address,
-      userAddress: bob.account.address,
-    });
-    const s = await fhevm.helpers.encryptUint256({
-      value: REAL,
-      contractAddress: vault.address,
-      userAddress: bob.account.address,
-    });
+    const who = { contractAddress: vault.address, userAddress: bob.account.address };
+    const a = await fhevm.helpers.encryptUint64({ value: 1n, ...who });
+    const s = await fhevm.helpers.encryptUint256({ value: REAL, ...who });
     await assert.rejects(
       vault.write.request([bob.account.address, a.externalEuint64, a.inputProof, s.externalEuint256, s.inputProof], {
         account: bob.account,
