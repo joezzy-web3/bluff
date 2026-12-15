@@ -185,6 +185,7 @@ contract BluffVault is ZamaBscConfig {
             if (!_isFreeAddress(contacts_[i])) revert BadConfig();
             _contacts.push(contacts_[i]);
         }
+        if (!_isValidRecovery(recovery_)) revert BadConfig();
     }
 
     function _checkHolds(uint64 holdNew_, uint64 holdSeasoned_, uint64 seasoning_) private pure {
@@ -193,9 +194,25 @@ contract BluffVault is ZamaBscConfig {
         if (seasoning_ < MIN_SEASONING || seasoning_ > MAX_SEASONING) revert BadConfig();
     }
 
-    /// @dev True when `account` is non-zero and holds no role yet (not owner, guardian or contact).
+    /// @dev True when `account` holds no role yet: not zero, the owner, a guardian, a contact or the recovery address.
     function _isFreeAddress(address account) private view returns (bool) {
-        return account != address(0) && account != owner && !isGuardian(account) && !isContact(account);
+        return
+            account != address(0) &&
+            account != owner &&
+            account != recovery &&
+            !isGuardian(account) &&
+            !isContact(account);
+    }
+
+    /// @dev The recovery address is a separate cold destination: never a role holder, the vault or the token.
+    function _isValidRecovery(address account) private view returns (bool) {
+        return
+            account != address(0) &&
+            account != address(this) &&
+            account != address(token) &&
+            account != owner &&
+            !isGuardian(account) &&
+            !isContact(account);
     }
 
     /// @dev Marks an input handle as used. The write happens on every path, so it reveals nothing.
@@ -486,7 +503,7 @@ contract BluffVault is ZamaBscConfig {
     }
 
     function proposeRecovery(address newRecovery) external onlyGuardian returns (uint256 id) {
-        if (newRecovery == address(0) || newRecovery == address(this)) revert BadProposal();
+        if (!_isValidRecovery(newRecovery)) revert BadProposal();
         id = _newProposal(Action.SetRecovery);
         _proposals[id].addr = newRecovery;
     }
@@ -634,7 +651,10 @@ contract BluffVault is ZamaBscConfig {
             _verifier = p.ev;
             FHE.allowThis(_verifier);
         } else if (a == Action.RotateOwner) _setOwner(p.addr);
-        else if (a == Action.SetRecovery) recovery = p.addr;
+        else if (a == Action.SetRecovery) {
+            if (!_isValidRecovery(p.addr)) revert BadProposal();
+            recovery = p.addr;
+        }
         else if (a == Action.ChangeContact) _changeContact(p.addr2, p.addr);
         else _replaceGuardian(p.n1, p.addr);
         emit Executed(id, a);

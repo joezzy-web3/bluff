@@ -9,7 +9,7 @@ const RESET_LATCH = 2;
 
 void describe('BluffVault alerts', async function () {
   const f = await createFixture();
-  const { fhevm, owner, guardian, guardian2, guardian3, bob, rescue, mallory, contact, contact2 } = f;
+  const { fhevm, owner, guardian, guardian2, guardian3, bob, mallory, contact, contact2 } = f;
   const { deployFunded, request, setNote, wait } = f;
   type Vault = Awaited<ReturnType<typeof deployFunded>>['vault'];
 
@@ -130,7 +130,13 @@ void describe('BluffVault alerts', async function () {
   });
 
   void it('five contacts: a request stays under Zama FHE limits; bad contact lists are refused', async function () {
-    const five = [contact, contact2, bob, rescue, mallory].map((w) => w.account.address);
+    const five = [
+      contact.account.address,
+      contact2.account.address,
+      bob.account.address,
+      mallory.account.address,
+      '0x000000000000000000000000000000000000bEEF' as const,
+    ];
     const holds = [48n * 3600n, 6n * 3600n, 7n * DAY] as const;
     const { vault } = await deployFunded(1000n, 1_000_000n, 10_000_000n, holds, five);
     const tx = await request(vault, bob.account.address, 10n, DURESS);

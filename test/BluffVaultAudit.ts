@@ -135,7 +135,12 @@ void describe('BluffVault audit fixes (v0.5)', async function () {
   });
 
   void it('[medium] contact list is re-checked at execution: the sixth contact is refused', async function () {
-    const four = [contact, contact2, bob, rescue].map((w) => w.account.address);
+    const four = [
+      contact.account.address,
+      contact2.account.address,
+      bob.account.address,
+      '0x000000000000000000000000000000000000bEEF' as const,
+    ];
     const { vault } = await deployFunded(1000n, 1_000_000n, 10_000_000n, HOLDS, four);
     for (const c of [mallory.account.address, DEAD] as const) {
       await vault.write.proposeContact(['0x0000000000000000000000000000000000000000', c], {
@@ -304,5 +309,35 @@ void describe('BluffVault audit fixes (v0.5)', async function () {
         l.inputProof,
       ]),
     );
+  });
+
+  void it('[round 3] the recovery address is never a role holder, the vault or the token', async function () {
+    const token = await viem.deployContract('MockConfidentialToken');
+    const g = guardians.map((x) => x.account.address);
+    const deploy = (recovery: `0x${string}`, contactList: `0x${string}`[] = []) =>
+      viem.deployContract('BluffVault', [token.address, owner.account.address, g, recovery, ...HOLDS, contactList]);
+    for (const r of [owner.account.address, g[0], token.address]) await assert.rejects(deploy(r), /BadConfig/);
+    await assert.rejects(deploy(contact.account.address, [contact.account.address]), /BadConfig/);
+
+    const { vault } = await deployFunded();
+    const as = { account: guardian.account };
+    for (const r of [guardian2.account.address, owner.account.address, contact.account.address, vault.address]) {
+      await assert.rejects(vault.write.proposeRecovery([r], as), /BadProposal/);
+    }
+    const zero = '0x0000000000000000000000000000000000000000';
+    await assert.rejects(vault.write.proposeContact([zero, rescue.account.address], as), /BadProposal/);
+    await assert.rejects(vault.write.proposeGuardian([0n, rescue.account.address], as), /BadProposal/);
+    await assert.rejects(vault.write.proposeOwner([rescue.account.address], as), /BadProposal/);
+
+    // Valid when proposed; once mallory is a guardian, mallory can no longer become the recovery address.
+    await vault.write.proposeRecovery([mallory.account.address], as);
+    const rec = await last(vault);
+    await vault.write.approve([rec], { account: guardian2.account });
+    await vault.write.proposeOwner([mallory.account.address], as);
+    const own = await last(vault);
+    await vault.write.approve([own], { account: guardian2.account });
+    await wait(72 * 3600);
+    await vault.write.execute([own]);
+    await assert.rejects(vault.write.execute([rec]), /BadProposal/);
   });
 });
