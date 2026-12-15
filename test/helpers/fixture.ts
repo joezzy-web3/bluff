@@ -12,6 +12,7 @@ export function packLocation(lat: number, lon: number) {
 }
 
 export const LAGOS = packLocation(6.4281, 3.4219);
+export const DEFAULT_SOS = 'This is real. Call the police. Check my house first.';
 
 /** Joins the four note words back into text. */
 export function noteText(words: readonly bigint[]) {
@@ -40,6 +41,7 @@ export async function createFixture() {
     capWindow = 10_000_000n,
     holds: readonly [bigint, bigint, bigint] = [48n * HOUR, 6n * HOUR, 7n * DAY],
     contactList: readonly `0x${string}`[] = [contact.account.address],
+    note: string | null = DEFAULT_SOS,
   ) {
     const token = await viem.deployContract('MockConfidentialToken');
     const vault = await viem.deployContract('BluffVault', [
@@ -62,6 +64,17 @@ export async function createFixture() {
       p.externalEuint64,
       p.inputProof,
     ]);
+    if (note !== null) {
+      const enc = await Promise.all(noteWords(note).map((value) => fhevm.helpers.encryptUint256({ value, ...who })));
+      const handles = enc.map((e) => e.externalEuint256) as [
+        `0x${string}`,
+        `0x${string}`,
+        `0x${string}`,
+        `0x${string}`,
+      ];
+      const proofs = enc.map((e) => e.inputProof) as [`0x${string}`, `0x${string}`, `0x${string}`, `0x${string}`];
+      await vault.write.setNote([handles, proofs]);
+    }
     await token.write.mint([vault.address, balance]);
     return { token, vault };
   }

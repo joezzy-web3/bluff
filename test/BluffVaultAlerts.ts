@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { createFixture, DAY, DURESS, LAGOS, noteText, packLocation, REAL } from './helpers/fixture.js';
+import { createFixture, DAY, DEFAULT_SOS, DURESS, LAGOS, noteText, packLocation, REAL } from './helpers/fixture.js';
 
 const IKEJA = packLocation(6.6018, 3.3515);
-const SOS = 'This is real. Call the police. Check my house first.';
+const SOS = DEFAULT_SOS;
 const RESET_LATCH = 2;
 
 void describe('BluffVault alerts', async function () {
@@ -28,7 +28,6 @@ void describe('BluffVault alerts', async function () {
 
   void it('duress: the contact reads the alarm, the SOS note and the location', async function () {
     const { vault } = await deployFunded();
-    await setNote(vault, SOS);
     await request(vault, bob.account.address, 10n, DURESS, LAGOS);
     const v = await contactView(vault, contact.account.address);
     assert.deepEqual(v, { alarm: true, note: SOS, firstLoc: LAGOS, latestLoc: LAGOS });
@@ -36,7 +35,6 @@ void describe('BluffVault alerts', async function () {
 
   void it('real request: every alert view stays zero', async function () {
     const { vault } = await deployFunded();
-    await setNote(vault, SOS);
     await request(vault, bob.account.address, 10n, REAL, LAGOS);
     const v = await contactView(vault, contact.account.address);
     assert.deepEqual(v, { alarm: false, note: '', firstLoc: 0n, latestLoc: 0n });
@@ -55,7 +53,6 @@ void describe('BluffVault alerts', async function () {
 
   void it('least privilege: guardians read only the alarm; the owner reads no alert view', async function () {
     const { vault } = await deployFunded();
-    await setNote(vault, SOS);
     await request(vault, bob.account.address, 10n, DURESS, LAGOS);
     const [note, firstLoc] = await vault.read.alertHandles();
     for (const who of [guardian.account.address, owner.account.address]) {
@@ -65,29 +62,31 @@ void describe('BluffVault alerts', async function () {
     }
   });
 
-  void it('the SOS note can only be set before the first request', async function () {
-    const { vault } = await deployFunded();
+  void it('the SOS note is set exactly once, and requests wait for it', async function () {
+    const holds = [48n * 3600n, 6n * 3600n, 7n * DAY] as const;
+    const { vault } = await deployFunded(1000n, 1_000_000n, 10_000_000n, holds, [contact.account.address], null);
+    await assert.rejects(request(vault, bob.account.address, 10n, REAL), /NotSetup/);
     await setNote(vault, SOS);
+    await assert.rejects(setNote(vault, 'Everything is fine, ignore the alarm.'), /NoteAlreadySet/);
     await request(vault, bob.account.address, 10n, REAL);
-    await assert.rejects(setNote(vault, 'Everything is fine, ignore the alarm.'));
   });
 
   void it('recovery resets the alarm, the note views and both locations together', async function () {
     const { vault } = await deployFunded();
-    await setNote(vault, SOS);
     await request(vault, bob.account.address, 10n, DURESS, LAGOS);
     await vault.write.proposeAction([RESET_LATCH], { account: guardian.account });
     const id = (await vault.read.proposalCount()) - 1n;
-    await vault.write.approve([id], { account: guardian2.account });
-    await vault.write.execute([id]);
+    await vault.write.approve([id], { account: guardian2.account }); // runs at the second approval
     const v = await contactView(vault, contact.account.address);
     assert.deepEqual(v, { alarm: false, note: '', firstLoc: 0n, latestLoc: 0n });
   });
 
   void it('contact changes need 2-of-3 and 72 hours; a removed contact gets no new views', async function () {
     const { vault } = await deployFunded();
-    await assert.rejects(vault.write.proposeContact([0n, contact2.account.address])); // owner alone
-    await vault.write.proposeContact([0n, contact2.account.address], { account: guardian.account });
+    await assert.rejects(vault.write.proposeContact([contact.account.address, contact2.account.address])); // owner alone
+    await vault.write.proposeContact([contact.account.address, contact2.account.address], {
+      account: guardian.account,
+    });
     const id = (await vault.read.proposalCount()) - 1n;
     await vault.write.approve([id], { account: guardian3.account });
     await assert.rejects(vault.write.execute([id]));

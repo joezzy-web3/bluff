@@ -14,7 +14,7 @@ void describe('BluffVault guardian governance', async function () {
   const { deployFunded, request, latchAsGuardian, pendingAsOwner, at, freshDay, seasonBob, balanceOf, wait } = f;
   type Vault = Awaited<ReturnType<typeof deployFunded>>['vault'];
 
-  /** Guardian 1 proposes `action`, guardian 2 approves; returns the proposal id. */
+  /** Guardian 1 proposes `action`, guardian 2 approves (bound actions run right then); returns the id. */
   async function twoOfThree(vault: Vault, action: number) {
     await vault.write.proposeAction([action], { account: guardian.account });
     const id = (await vault.read.proposalCount()) - 1n;
@@ -61,7 +61,7 @@ void describe('BluffVault guardian governance', async function () {
     }
   });
 
-  void it('one guardian alone cannot act; outsiders and double votes are refused', async function () {
+  void it('one guardian alone cannot act; outsiders and double votes are refused; the second approval acts', async function () {
     const { vault } = await deployFunded();
     await request(vault, bob.account.address, 10n, DURESS);
     await vault.write.proposeAction([RESET_LATCH], { account: guardian.account });
@@ -70,9 +70,9 @@ void describe('BluffVault guardian governance', async function () {
     await assert.rejects(vault.write.approve([id], { account: mallory.account }));
     await assert.rejects(vault.write.approve([id], { account: guardian.account }));
     await assert.rejects(vault.write.proposeAction([RESET_LATCH], { account: owner.account }));
-    await vault.write.approve([id], { account: guardian3.account });
-    await vault.write.execute([id]);
-    await assert.rejects(vault.write.execute([id]));
+    await vault.write.approve([id], { account: guardian3.account }); // runs at the second approval
+    assert.equal(await latchAsGuardian(vault), false);
+    await assert.rejects(vault.write.execute([id]), /AlreadyExecuted/);
   });
 
   void it('typo cancel returns the payout and restores the day allowance', async function () {
@@ -82,7 +82,7 @@ void describe('BluffVault guardian governance', async function () {
     await at(d + HOUR);
     await request(vault, bob.account.address, 500n, REAL);
     await at(d + 2n * HOUR);
-    await vault.write.execute([await twoOfThree(vault, CANCEL)]);
+    await twoOfThree(vault, CANCEL);
     assert.equal(await vault.read.hasPending(), false);
     await at(d + 3n * HOUR);
     await request(vault, bob.account.address, 500n, REAL);
@@ -95,7 +95,7 @@ void describe('BluffVault guardian governance', async function () {
   void it('sweep while a payout is pending: 1,000 held, 300 pending, 700 swept, 300 released', async function () {
     const { token, vault } = await deployFunded(1000n);
     await request(vault, bob.account.address, 300n, REAL);
-    await vault.write.execute([await twoOfThree(vault, SWEEP)]);
+    await twoOfThree(vault, SWEEP);
     assert.equal(await balanceOf(token, rescue.account.address), 700n);
     await wait(48 * 3600);
     await vault.write.release();
@@ -108,7 +108,7 @@ void describe('BluffVault guardian governance', async function () {
     const { vault } = await deployFunded();
     await request(vault, bob.account.address, 10n, DURESS);
     assert.equal(await latchAsGuardian(vault), true);
-    await vault.write.execute([await twoOfThree(vault, RESET_LATCH)]);
+    await twoOfThree(vault, RESET_LATCH);
     assert.equal(await latchAsGuardian(vault), false);
   });
 
