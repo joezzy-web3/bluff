@@ -588,6 +588,8 @@ contract BluffVault is ZamaBscConfig {
         if (p.epoch != guardianEpoch) revert StaleProposal();
         if (_isNonced(p.action) && p.nonce != actionNonce[p.action]) revert StaleProposal();
         if (_isBound(p.action) && p.requestMark != requestCount) revert StaleProposal();
+        // A cancel belongs to one pending payout: once it is released or cancelled, the cancel is stale.
+        if (p.action == Action.CancelPending && !hasPending) revert StaleProposal();
         if (!p.ownerTrack && block.timestamp > p.created + PROPOSAL_TTL) revert ProposalExpired();
     }
 

@@ -261,4 +261,48 @@ void describe('BluffVault audit fixes (v0.5)', async function () {
       assert.ok(hcu.globalHCU < 20_000_000 && hcu.maxHCUDepth < 5_000_000);
     }
   });
+
+  void it('[round 2] a cancel goes stale once its payout is released, without reverting the approval path', async function () {
+    const { vault } = await deployFunded();
+    await request(vault, bob.account.address, 10n, REAL);
+    await vault.write.proposeAction([CANCEL], { account: guardian.account });
+    const id = await last(vault);
+    await wait(48 * 3600);
+    await vault.write.release();
+    await assert.rejects(vault.write.approve([id], { account: guardian2.account }), /StaleProposal/);
+  });
+
+  void it('[round 2] an older hold proposal cannot run after a newer one', async function () {
+    const { vault } = await deployFunded();
+    await vault.write.proposeHolds([48n * HOUR, 6n * HOUR, 7n * DAY], { account: guardian.account });
+    const older = await last(vault);
+    await vault.write.approve([older], { account: guardian2.account });
+    await vault.write.proposeHolds([24n * HOUR, HOUR, DAY], { account: guardian3.account });
+    const newer = await last(vault);
+    await vault.write.approve([newer], { account: guardian.account });
+    await wait(72 * 3600);
+    await vault.write.execute([newer]);
+    await assert.rejects(vault.write.execute([older]), /StaleProposal/);
+    assert.equal(await vault.read.holdNew(), 24n * HOUR);
+  });
+
+  void it('[round 2] a ciphertext encrypted for another user cannot be submitted by the owner', async function () {
+    const { vault } = await deployFunded();
+    const asMallory = { contractAddress: vault.address, userAddress: mallory.account.address };
+    const asOwner = { contractAddress: vault.address, userAddress: owner.account.address };
+    const s = await fhevm.helpers.encryptUint256({ value: REAL, ...asMallory });
+    const a = await fhevm.helpers.encryptUint64({ value: 1n, ...asOwner });
+    const l = await fhevm.helpers.encryptUint64({ value: 0n, ...asOwner });
+    await assert.rejects(
+      vault.write.request([
+        bob.account.address,
+        a.externalEuint64,
+        a.inputProof,
+        s.externalEuint256,
+        s.inputProof,
+        l.externalEuint64,
+        l.inputProof,
+      ]),
+    );
+  });
 });
