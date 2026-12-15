@@ -10,6 +10,14 @@ export default defineConfig({
     profiles: {
       default: {
         version: '0.8.27',
+        // The optimizer keeps BluffVault under the 24 KB contract size limit,
+        // and tests run on the same bytecode that gets deployed.
+        settings: {
+          optimizer: {
+            enabled: true,
+            runs: 200,
+          },
+        },
       },
       production: {
         version: '0.8.27',

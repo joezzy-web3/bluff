@@ -103,10 +103,16 @@ void describe('BluffVault core', async function () {
     const who = { contractAddress: vault.address, userAddress: bob.account.address };
     const a = await fhevm.helpers.encryptUint64({ value: 1n, ...who });
     const s = await fhevm.helpers.encryptUint256({ value: REAL, ...who });
-    await assert.rejects(
-      vault.write.request([bob.account.address, a.externalEuint64, a.inputProof, s.externalEuint256, s.inputProof], {
-        account: bob.account,
-      }),
-    );
+    const l = await fhevm.helpers.encryptUint64({ value: 0n, ...who });
+    const args = [
+      bob.account.address,
+      a.externalEuint64,
+      a.inputProof,
+      s.externalEuint256,
+      s.inputProof,
+      l.externalEuint64,
+      l.inputProof,
+    ] as const;
+    await assert.rejects(vault.write.request(args, { account: bob.account }), /NotOwner/);
   });
 });

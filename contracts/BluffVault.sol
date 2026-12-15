@@ -10,9 +10,10 @@ interface IConfidentialToken {
     function confidentialTransfer(address to, euint64 amount) external returns (euint64);
 }
 
-/// @title Bluff vault, v0.3
+/// @title Bluff vault, v0.4
 /// @notice The credential decides only whether the alarm is raised; it never changes the payout.
-/// v0.3 scope: core, ceilings, owner-chosen holds and 2-of-3 guardian governance. Alerts come next.
+/// v0.4 scope: core, ceilings, owner-chosen holds, guardian governance, alert contacts, SOS note,
+/// location views and the owner's fallback paths.
 contract BluffVault is ZamaBscConfig {
     // Bounds the owner chooses within. The hold is the alarm's window, so it has a floor.
     uint64 public constant MIN_HOLD_NEW = 24 hours;
@@ -21,6 +22,11 @@ contract BluffVault is ZamaBscConfig {
     uint64 public constant MIN_SEASONING = 1 days;
     uint64 public constant MAX_SEASONING = 90 days;
     uint64 public constant GOVERNANCE_DELAY = 72 hours;
+    uint64 public constant OWNER_RESET_DELAY = 7 days;
+    uint64 public constant OWNER_PLUS_ONE_DELAY = 14 days;
+    uint64 public constant OWNER_ALONE_DELAY = 30 days;
+    uint256 public constant MAX_CONTACTS = 5;
+    uint256 public constant NOTE_WORDS = 4; // 4 x 32 characters
 
     IConfidentialToken public immutable token;
     address public owner;
@@ -35,6 +41,14 @@ contract BluffVault is ZamaBscConfig {
     euint256 private _verifier; // contract-only: no account is ever granted access
     ebool private _latch; // guardians only: the owner never gets access
     euint64 private _pending;
+
+    // Alert views: zero outside duress, readable by alert contacts only.
+    address[] private _contacts;
+    euint256[4] private _note;
+    euint256[4] private _noteView;
+    euint64 private _firstLoc; // packed (lat + 90) * 1e5 << 32 | (lon + 180) * 1e5, fixed at first duress
+    euint64 private _latestLoc; // follows later requests while the latch is set
+    bool public noteLocked; // the note can be set only before the first request
 
     struct Bucket {
         uint64 day;
@@ -59,7 +73,9 @@ contract BluffVault is ZamaBscConfig {
         RotateCredential,
         RotateOwner,
         SetRecovery,
-        ReplaceGuardian
+        ReplaceGuardian,
+        ChangeContact,
+        OwnerResetLatch
     }
 
     struct Proposal {
@@ -68,6 +84,8 @@ contract BluffVault is ZamaBscConfig {
         uint64 readyAt;
         uint8 approvals;
         bool executed;
+        bool ownerTrack; // owner fallback: runs on time alone, any single guardian can veto
+        uint64 base; // owner track: delay counts from here; a veto moves it to the veto time
         address addr;
         uint64 n1;
         uint64 n2;
@@ -79,6 +97,7 @@ contract BluffVault is ZamaBscConfig {
 
     Proposal[] private _proposals;
     mapping(uint256 => mapping(address => bool)) public approvedBy;
+    mapping(uint256 => mapping(address => bool)) public vetoedBy;
 
     bool public isSetup;
     bool public hasPending;
@@ -93,6 +112,7 @@ contract BluffVault is ZamaBscConfig {
     event Proposed(uint256 indexed id, Action action, address indexed proposer);
     event Approved(uint256 indexed id, address indexed guardian);
     event Executed(uint256 indexed id, Action action);
+    event Vetoed(uint256 indexed id, address indexed guardian);
 
     error NotOwner();
     error NotSetup();
@@ -108,6 +128,8 @@ contract BluffVault is ZamaBscConfig {
     error AlreadyExecuted();
     error NotReady();
     error StaleProposal();
+    error AlreadyVetoed();
+    error NoteLocked();
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
@@ -126,7 +148,8 @@ contract BluffVault is ZamaBscConfig {
         address recovery_,
         uint64 holdNew_,
         uint64 holdSeasoned_,
-        uint64 seasoning_
+        uint64 seasoning_,
+        address[] memory contacts_
     ) {
         if (token_ == address(0) || owner_ == address(0) || recovery_ == address(0)) revert BadConfig();
         if (guardians_.length != 3) revert BadConfig();
@@ -136,6 +159,13 @@ contract BluffVault is ZamaBscConfig {
             for (uint256 j = 0; j < i; j++) if (guardians_[j] == g) revert BadConfig();
         }
         _checkHolds(holdNew_, holdSeasoned_, seasoning_);
+        if (contacts_.length > MAX_CONTACTS) revert BadConfig();
+        for (uint256 i = 0; i < contacts_.length; i++) {
+            address c = contacts_[i];
+            if (c == address(0) || c == owner_) revert BadConfig();
+            for (uint256 j = 0; j < i; j++) if (contacts_[j] == c) revert BadConfig();
+        }
+        _contacts = contacts_;
         token = IConfidentialToken(token_);
         owner = owner_;
         recovery = recovery_;
@@ -175,34 +205,84 @@ contract BluffVault is ZamaBscConfig {
         FHE.allowThis(_latch);
         _pending = FHE.asEuint64(0);
         FHE.allowThis(_pending);
+        _firstLoc = FHE.asEuint64(0);
+        FHE.allowThis(_firstLoc);
+        for (uint256 i = 0; i < NOTE_WORDS; i++) {
+            _note[i] = FHE.asEuint256(0);
+            FHE.allowThis(_note[i]);
+        }
         isSetup = true;
     }
 
-    /// @notice Same operations on both paths: the credential only feeds the latch.
+    /// @notice The SOS note, 4 x 32 characters, encrypted. Settable only before the first request,
+    /// so someone holding the phone later cannot rewrite it.
+    function setNote(externalEuint256[4] calldata encWords, bytes[4] calldata proofs) external onlyOwner {
+        if (!isSetup) revert NotSetup();
+        if (noteLocked) revert NoteLocked();
+        for (uint256 i = 0; i < NOTE_WORDS; i++) {
+            _note[i] = FHE.fromExternal(encWords[i], proofs[i]);
+            FHE.allowThis(_note[i]);
+        }
+    }
+
+    /// @notice Same operations on both paths: the credential only feeds the alarm and alert views.
+    /// Every request carries an encrypted location, whichever passphrase is used.
     function request(
         address to,
         externalEuint64 encAmount,
         bytes calldata amountProof,
         externalEuint256 encSecret,
-        bytes calldata secretProof
+        bytes calldata secretProof,
+        externalEuint64 encLocation,
+        bytes calldata locationProof
     ) external onlyOwner {
         if (!isSetup) revert NotSetup();
         if (hasPending) revert PendingExists();
         if (to == address(0) || to == address(this)) revert BadRecipient();
+        noteLocked = true;
 
-        _updateAlarm(encSecret, secretProof);
+        ebool firstDuress = _updateAlarm(encSecret, secretProof);
+        _updateAlerts(firstDuress, encLocation, locationProof);
         _schedule(to);
         _reservePayout(encAmount, amountProof);
         emit Requested(to, releaseAt);
     }
 
     /// @dev The only place the credential is used: it feeds the latch, nothing else.
-    function _updateAlarm(externalEuint256 encSecret, bytes calldata secretProof) private {
-        ebool isReal = FHE.eq(FHE.fromExternal(encSecret, secretProof), _verifier);
-        _latch = FHE.or(_latch, FHE.not(isReal));
+    /// Returns whether this request is the first duress since the last reset.
+    function _updateAlarm(externalEuint256 encSecret, bytes calldata secretProof) private returns (ebool firstDuress) {
+        ebool duress = FHE.not(FHE.eq(FHE.fromExternal(encSecret, secretProof), _verifier));
+        firstDuress = FHE.and(duress, FHE.not(_latch));
+        _latch = FHE.or(_latch, duress);
         FHE.allowThis(_latch);
         for (uint256 i = 0; i < _guardians.length; i++) {
             FHE.allow(_latch, _guardians[i]);
+        }
+    }
+
+    /// @dev Alert views are zero unless the latch is set. The first duress location is never
+    /// overwritten until recovery; the latest one follows later requests while latched.
+    function _updateAlerts(ebool firstDuress, externalEuint64 encLocation, bytes calldata locationProof) private {
+        euint64 location = FHE.fromExternal(encLocation, locationProof);
+        _firstLoc = FHE.select(firstDuress, location, _firstLoc);
+        _latestLoc = FHE.select(_latch, location, FHE.asEuint64(0));
+        FHE.allowThis(_firstLoc);
+        FHE.allowThis(_latestLoc);
+        for (uint256 w = 0; w < NOTE_WORDS; w++) {
+            _noteView[w] = FHE.select(_latch, _note[w], FHE.asEuint256(0));
+            FHE.allowThis(_noteView[w]);
+        }
+        _grantAlertViews();
+    }
+
+    /// @dev Least privilege: contacts get the alarm, the note and both locations; guardians only the alarm.
+    function _grantAlertViews() private {
+        for (uint256 i = 0; i < _contacts.length; i++) {
+            address c = _contacts[i];
+            FHE.allow(_latch, c);
+            FHE.allow(_firstLoc, c);
+            FHE.allow(_latestLoc, c);
+            for (uint256 w = 0; w < NOTE_WORDS; w++) FHE.allow(_noteView[w], c);
         }
     }
 
@@ -401,6 +481,49 @@ contract BluffVault is ZamaBscConfig {
         _proposals[id].addr = newGuardian;
     }
 
+    /// @notice index < count: replace (or remove with address 0); index == count: add.
+    function proposeContact(uint64 index, address contact) external onlyGuardian returns (uint256 id) {
+        uint256 count = _contacts.length;
+        bool adding = index == count;
+        if (index > count || (adding && (count == MAX_CONTACTS || contact == address(0)))) revert BadProposal();
+        if (contact != address(0) && (contact == owner || isContact(contact))) revert BadProposal();
+        id = _newProposal(Action.ChangeContact);
+        _proposals[id].n1 = index;
+        _proposals[id].addr = contact;
+    }
+
+    /// @notice Owner fallback when guardians are unreachable: the alarm resets after 7 days
+    /// unless a guardian vetoes. Public on purpose; it only runs long after an incident.
+    function proposeOwnerResetLatch() external onlyOwner returns (uint256 id) {
+        id = _newProposal(Action.OwnerResetLatch);
+        _proposals[id].ownerTrack = true;
+        _proposals[id].base = uint64(block.timestamp);
+    }
+
+    /// @notice Owner fallback for lost guardians: 14 days with one guardian's approval, 30 days alone.
+    function proposeGuardianByOwner(uint64 index, address newGuardian) external onlyOwner returns (uint256 id) {
+        if (index >= 3 || newGuardian == address(0) || newGuardian == owner || isGuardian(newGuardian)) {
+            revert BadProposal();
+        }
+        id = _newProposal(Action.ReplaceGuardian);
+        Proposal storage p = _proposals[id];
+        p.n1 = index;
+        p.addr = newGuardian;
+        p.ownerTrack = true;
+        p.base = uint64(block.timestamp);
+    }
+
+    /// @notice Any guardian can veto an owner fallback once: the delay restarts from now.
+    /// A second veto by the same guardian is refused, so recovery can be slowed, never blocked.
+    function veto(uint256 id) external onlyGuardian {
+        Proposal storage p = _live(id);
+        if (!p.ownerTrack || approvedBy[id][msg.sender]) revert BadProposal();
+        if (vetoedBy[id][msg.sender]) revert AlreadyVetoed();
+        vetoedBy[id][msg.sender] = true;
+        p.base = uint64(block.timestamp);
+        emit Vetoed(id, msg.sender);
+    }
+
     function approve(uint256 id) external onlyGuardian {
         Proposal storage p = _live(id);
         if (approvedBy[id][msg.sender]) revert AlreadyApproved();
@@ -410,7 +533,7 @@ contract BluffVault is ZamaBscConfig {
     /// @notice Anyone can execute once two guardians approved and any delay has passed.
     function execute(uint256 id) external {
         Proposal storage p = _live(id);
-        if (p.approvals < 2 || block.timestamp < p.readyAt) revert NotReady();
+        if (!_isReady(p)) revert NotReady();
         p.executed = true;
         Action a = p.action;
         if (a == Action.CancelPending) _cancelPending();
@@ -426,6 +549,8 @@ contract BluffVault is ZamaBscConfig {
             FHE.allowThis(_verifier);
         } else if (a == Action.RotateOwner) _setOwner(p.addr);
         else if (a == Action.SetRecovery) recovery = p.addr;
+        else if (a == Action.ChangeContact) _changeContact(p.n1, p.addr);
+        else if (a == Action.OwnerResetLatch) _resetLatch();
         else {
             _guardians[p.n1] = p.addr;
             guardianEpoch++;
@@ -456,8 +581,30 @@ contract BluffVault is ZamaBscConfig {
         if (p.approvals == 2) {
             bool immediate = p.action == Action.CancelPending ||
                 p.action == Action.Sweep ||
-                p.action == Action.ResetLatch;
+                p.action == Action.ResetLatch ||
+                p.action == Action.OwnerResetLatch;
             p.readyAt = uint64(block.timestamp) + (immediate ? 0 : GOVERNANCE_DELAY);
+        }
+    }
+
+    function _isReady(Proposal storage p) private view returns (bool) {
+        if (p.approvals >= 2 && block.timestamp >= p.readyAt) return true;
+        if (!p.ownerTrack) return false;
+        uint64 wait = p.action == Action.OwnerResetLatch
+            ? OWNER_RESET_DELAY
+            : (p.approvals >= 1 ? OWNER_PLUS_ONE_DELAY : OWNER_ALONE_DELAY);
+        return block.timestamp >= p.base + wait;
+    }
+
+    /// @dev A removed contact keeps access to past views only, which are zero outside duress.
+    function _changeContact(uint64 index, address contact) private {
+        if (index == _contacts.length) {
+            _contacts.push(contact);
+        } else if (contact == address(0)) {
+            _contacts[index] = _contacts[_contacts.length - 1];
+            _contacts.pop();
+        } else {
+            _contacts[index] = contact;
         }
     }
 
@@ -485,12 +632,22 @@ contract BluffVault is ZamaBscConfig {
         emit Swept(recovery);
     }
 
+    /// @dev Recovery resets the latch, both locations and the note views together.
     function _resetLatch() private {
         _latch = FHE.asEbool(false);
         FHE.allowThis(_latch);
         for (uint256 i = 0; i < _guardians.length; i++) {
             FHE.allow(_latch, _guardians[i]);
         }
+        _firstLoc = FHE.asEuint64(0);
+        _latestLoc = FHE.asEuint64(0);
+        FHE.allowThis(_firstLoc);
+        FHE.allowThis(_latestLoc);
+        for (uint256 w = 0; w < NOTE_WORDS; w++) {
+            _noteView[w] = FHE.asEuint256(0);
+            FHE.allowThis(_noteView[w]);
+        }
+        _grantAlertViews();
     }
 
     /// @dev New ceilings apply to later requests; a pending payout can only be clamped down at release.
@@ -541,5 +698,21 @@ contract BluffVault is ZamaBscConfig {
 
     function guardians() external view returns (address[] memory) {
         return _guardians;
+    }
+
+    function contacts() external view returns (address[] memory) {
+        return _contacts;
+    }
+
+    function isContact(address account) public view returns (bool) {
+        for (uint256 i = 0; i < _contacts.length; i++) {
+            if (_contacts[i] == account) return true;
+        }
+        return false;
+    }
+
+    /// @notice Alert view handles for the contacts' watcher: 4 note words, first and latest location.
+    function alertHandles() external view returns (euint256[4] memory note, euint64 firstLoc, euint64 latestLoc) {
+        return (_noteView, _firstLoc, _latestLoc);
     }
 }

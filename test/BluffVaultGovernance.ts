@@ -44,19 +44,20 @@ void describe('BluffVault guardian governance', async function () {
   void it('guardian list must be 3 distinct addresses, none of them the owner', async function () {
     const token = await viem.deployContract('MockConfidentialToken');
     const g = guardians.map((x) => x.account.address);
-    const lists = [g.slice(0, 2), [g[0], g[0], g[1]], [g[0], g[1], owner.account.address]];
-    for (const list of lists) {
-      await assert.rejects(
-        viem.deployContract('BluffVault', [
-          token.address,
-          owner.account.address,
-          list,
-          rescue.account.address,
-          48n * HOUR,
-          6n * HOUR,
-          7n * DAY,
-        ]),
-      );
+    const deploy = (list: `0x${string}`[]) =>
+      viem.deployContract('BluffVault', [
+        token.address,
+        owner.account.address,
+        list,
+        rescue.account.address,
+        48n * HOUR,
+        6n * HOUR,
+        7n * DAY,
+        [],
+      ]);
+    await deploy(g); // a valid list deploys
+    for (const list of [g.slice(0, 2), [g[0], g[0], g[1]], [g[0], g[1], owner.account.address]]) {
+      await assert.rejects(deploy(list), /BadConfig/);
     }
   });
 
@@ -165,11 +166,18 @@ void describe('BluffVault guardian governance', async function () {
     const who = { contractAddress: vault.address, userAddress: mallory.account.address };
     const a = await fhevm.helpers.encryptUint64({ value: 10n, ...who });
     const s = await fhevm.helpers.encryptUint256({ value: REAL, ...who });
+    const l = await fhevm.helpers.encryptUint64({ value: 0n, ...who });
     await vault.write.request(
-      [bob.account.address, a.externalEuint64, a.inputProof, s.externalEuint256, s.inputProof],
-      {
-        account: mallory.account,
-      },
+      [
+        bob.account.address,
+        a.externalEuint64,
+        a.inputProof,
+        s.externalEuint256,
+        s.inputProof,
+        l.externalEuint64,
+        l.inputProof,
+      ],
+      { account: mallory.account },
     );
     assert.equal(await vault.read.hasPending(), true);
   });
