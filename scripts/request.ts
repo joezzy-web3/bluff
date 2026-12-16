@@ -22,8 +22,12 @@ if (await vault.read.hasPending())
   throw new Error('a request is already pending: release it or have guardians cancel it first');
 
 const credential = await ask('Phrase or PIN (hidden): ', true);
+const step = (text: string) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${text}`);
+step(`received ${String(credential.split(/\s+/u).filter(Boolean).length)} word(s); deriving the secret (Argon2id)...`);
 const secret = await deriveSecret(credential, chainId, vault.address);
+step('connecting to the Zama testnet relayer and checking its key on Sepolia...');
 const fhevm = await createTestnetFhevm(publicClient);
+step('encrypting amount, secret and location...');
 const enc = await fhevm.encryptValues({
   values: [
     { type: 'euint64', value: amount },
@@ -34,6 +38,7 @@ const enc = await fhevm.encryptValues({
   userAddress: owner.account.address,
 });
 const [a, s, l] = enc.encryptedValues;
+step('sending the request transaction...');
 const hash = await vault.write.request([to, a, enc.inputProof, s, enc.inputProof, l, enc.inputProof]);
 await publicClient.waitForTransactionReceipt({ hash });
 const releaseAt = await vault.read.releaseAt();
