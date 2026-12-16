@@ -67,14 +67,14 @@ function Corner({ card, flip }: { card: Card; flip?: boolean }) {
   );
 }
 
-/** Five feature cards. They deal in, sit fanned, and spread on hover (or tap on phones). */
+/** Five feature cards. They deal in and sit fanned; hover spreads them and the card under the cursor
+ * comes forward to read. On phones, tap a card to bring it forward. */
 export function Hand({ className = "" }: { className?: string }) {
-  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState<number | null>(null);
   return (
     <div
       className={`hand ${className}`}
-      data-open={open}
-      onClick={() => setOpen((o) => !o)}
+      data-open={active !== null}
       role="group"
       aria-label="What Bluff does: capped, 24 hour hold, silent SOS, looks the same, encrypted"
     >
@@ -85,7 +85,13 @@ export function Hand({ className = "" }: { className?: string }) {
           "--delay": `${0.25 + i * 0.07}s`, zIndex: z, background: card.bg, color: card.fg,
         } as CSSProperties;
         return (
-          <div key={card.title} className="card" style={style}>
+          <div
+            key={card.title}
+            className="card cursor-pointer"
+            style={style}
+            data-active={active === i}
+            onClick={() => setActive((a) => (a === i ? null : i))}
+          >
             <Corner card={card} />
             <Corner card={card} flip />
             <div className="mx-auto mt-11 flex size-[150px] items-center justify-center rounded-t-[75px] rounded-b-lg border-[3px] border-[#c9a14a] bg-white/80">

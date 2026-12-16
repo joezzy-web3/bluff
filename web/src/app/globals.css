@@ -157,3 +157,11 @@ body {
     transform: scaleX(0.5);
   }
 }
+
+/* Read one card at a time: the card under the cursor (or tapped) comes forward, upright. */
+.hand .card:hover,
+.hand .card[data-active="true"] {
+  z-index: 30 !important;
+  transform: translateX(calc(var(--x) * var(--spread, 1))) translateY(calc(var(--lift) - 46px)) rotate(0deg) scale(1.06);
+  transition-duration: 350ms;
+}
