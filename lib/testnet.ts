@@ -9,17 +9,92 @@ import { sepolia as sepoliaChain } from 'viem/chains';
 // Sepolia, so the SDK checks the key it downloads against Sepolia's KMSGeneration contract.
 const SEPOLIA_RPC = process.env.SEPOLIA_RPC_URL ?? 'https://ethereum-sepolia-rpc.publicnode.com';
 
-/** A Zama SDK client for BSC testnet: encryption goes through relayer.testnet.zama.org. */
-export async function createTestnetFhevm(publicClient: PublicClient) {
+// The FHE public key and CRS are large downloads. The first good download is cached under
+// .cache/ (git-ignored) and reused; the SDK still verifies it against Sepolia on every run.
+const CACHE = '.cache/fhe-key-bsc-testnet';
+
+type KeyBytes = {
+  publicKeyBytes: { id: string; bytes: Uint8Array };
+  crsBytes: { id: string; capacity: number; bytes: Uint8Array };
+  metadata: { relayerUrl: string; chainId: number };
+};
+
+function loadCachedKey(): KeyBytes | undefined {
+  try {
+    const meta = JSON.parse(fs.readFileSync(`${CACHE}/meta.json`, 'utf8')) as {
+      publicKeyId: string;
+      crsId: string;
+      crsCapacity: number;
+      metadata: KeyBytes['metadata'];
+    };
+    return {
+      publicKeyBytes: { id: meta.publicKeyId, bytes: new Uint8Array(fs.readFileSync(`${CACHE}/public-key.bin`)) },
+      crsBytes: {
+        id: meta.crsId,
+        capacity: meta.crsCapacity,
+        bytes: new Uint8Array(fs.readFileSync(`${CACHE}/crs.bin`)),
+      },
+      metadata: meta.metadata,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function saveKey(key: KeyBytes) {
+  fs.mkdirSync(CACHE, { recursive: true });
+  fs.writeFileSync(`${CACHE}/public-key.bin`, key.publicKeyBytes.bytes);
+  fs.writeFileSync(`${CACHE}/crs.bin`, key.crsBytes.bytes);
+  const meta = {
+    publicKeyId: key.publicKeyBytes.id,
+    crsId: key.crsBytes.id,
+    crsCapacity: key.crsBytes.capacity,
+    metadata: key.metadata,
+  };
+  fs.writeFileSync(`${CACHE}/meta.json`, JSON.stringify(meta));
+}
+
+function buildClient(publicClient: PublicClient, fheEncryptionKey?: KeyBytes) {
   if (!hasFhevmRuntimeConfig()) setFhevmRuntimeConfig({ singleThread: true });
-  const sepoliaClient = createPublicClient({ chain: sepoliaChain, transport: http(SEPOLIA_RPC) });
-  const client = createFhevmClient({
+  const sepoliaClient = createPublicClient({ chain: sepoliaChain, transport: http(SEPOLIA_RPC, { retryCount: 5 }) });
+  return createFhevmClient({
     publicClient,
     chain: bscTestnet,
-    options: { keyVerification: { chain: sepolia, client: sepoliaClient } },
+    options: {
+      keyVerification: { chain: sepolia, client: sepoliaClient },
+      ...(fheEncryptionKey === undefined ? {} : { fheEncryptionKey: fheEncryptionKey as never }),
+    },
   });
+}
+
+/** A Zama SDK client for BSC testnet: encryption goes through relayer.testnet.zama.org. */
+export async function createTestnetFhevm(publicClient: PublicClient) {
+  const cached = loadCachedKey();
+  if (cached !== undefined) {
+    try {
+      const client = buildClient(publicClient, cached);
+      await client.ready;
+      await client.fetchFheEncryptionKeyBytes(); // verifies the cached key against Sepolia
+      return client;
+    } catch (e) {
+      console.log(`cached FHE key rejected (${(e as Error).message.split('\n')[0]}); downloading again`);
+      fs.rmSync(CACHE, { recursive: true, force: true });
+    }
+  }
+  const client = buildClient(publicClient);
   await client.ready;
-  return client;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      saveKey((await client.fetchFheEncryptionKeyBytes()) as unknown as KeyBytes);
+      return client;
+    } catch (e) {
+      if (attempt >= 5) throw e;
+      console.log(
+        `FHE key download failed (${(e as Error).message.split('\n')[0]}); retry ${String(attempt)}/4 in ${String(5 * attempt)} s`,
+      );
+      await new Promise((r) => setTimeout(r, 5000 * attempt));
+    }
+  }
 }
 
 /** The vault address Ignition recorded for this chain. */

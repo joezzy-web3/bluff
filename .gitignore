@@ -31,3 +31,6 @@ yarn.lock
 
 # deploy parameters for the real testnet deploy (addresses only, kept local)
 ignition/parameters/bscTestnet.json
+
+# downloaded FHE key cache
+.cache/
