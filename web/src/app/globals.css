@@ -89,11 +89,6 @@ body {
   width: 250px;
   height: 360px;
   margin-left: -125px;
-  border-radius: 22px;
-  box-shadow:
-    0 30px 60px rgb(0 0 0 / 0.6),
-    inset 0 2px 0 rgb(255 255 255 / 0.35),
-    inset 0 0 0 6px rgb(255 255 255 / 0.08);
   transform: translateX(calc(var(--x) * 0.55)) translateY(var(--lift)) rotate(var(--r));
   transform-origin: 50% 120%;
   transition: transform 600ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -101,7 +96,19 @@ body {
   animation-delay: var(--delay);
   font-family: var(--font-card);
 }
-.card::after {
+/* The visible card. It moves on its own, so the hover area under the cursor stays put. */
+.card-face {
+  position: absolute;
+  inset: 0;
+  border-radius: 22px;
+  pointer-events: none;
+  box-shadow:
+    0 30px 60px rgb(0 0 0 / 0.6),
+    inset 0 2px 0 rgb(255 255 255 / 0.35),
+    inset 0 0 0 6px rgb(255 255 255 / 0.08);
+  transition: transform 350ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.card-face::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -125,6 +132,7 @@ body {
     scroll-behavior: auto;
   }
   .card,
+  .card-face,
   .hud-pop,
   .blink {
     animation: none;
@@ -162,6 +170,11 @@ body {
 .hand .card:hover,
 .hand .card[data-active="true"] {
   z-index: 30 !important;
-  transform: translateX(calc(var(--x) * var(--spread, 1))) translateY(calc(var(--lift) - 46px)) rotate(0deg) scale(1.06);
-  transition-duration: 350ms;
+}
+.hand .card:hover .card-face,
+.hand .card[data-active="true"] .card-face {
+  transform: rotate(calc(-1 * (var(--r) + var(--e) * var(--tilt, 1)))) translateY(-46px) scale(1.06);
+}
+.hand:not(:hover):not([data-open="true"]) .card[data-active="true"] .card-face {
+  transform: rotate(calc(-1 * var(--r))) translateY(-46px) scale(1.06);
 }
