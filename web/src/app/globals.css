@@ -131,3 +131,29 @@ body {
     transition: none;
   }
 }
+
+/* The next approval slot, breathing while a guardian is awaited. */
+.stop-waiting {
+  opacity: 0.35;
+  animation: stop-wait 1.6s ease-in-out infinite;
+  transform-origin: left;
+}
+@keyframes stop-wait {
+  0% {
+    transform: scaleX(0);
+  }
+  60% {
+    transform: scaleX(1);
+    opacity: 0.35;
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stop-waiting {
+    animation: none;
+    transform: scaleX(0.5);
+  }
+}

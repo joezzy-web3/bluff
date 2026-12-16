@@ -26,6 +26,8 @@ export const VAULT_ABI = parseAbi([
   "function proposalInfo(uint256 id) view returns (uint8 action, uint64 epoch, uint64 readyAt, uint8 approvals, bool executed, address addr)",
   "function proposalTimes(uint256 id) view returns (uint64 created, uint64 expiresAt, uint8 vetoes, bool ownerTrack)",
   "function approvedBy(uint256 id, address guardian) view returns (bool)",
+  "function guardians() view returns (address[])",
+  "error AlreadyExecuted()",
   "function proposeAction(uint8 action) returns (uint256 id)",
   "function approve(uint256 id)",
   "error NotGuardian()",

@@ -1,5 +1,6 @@
 "use client";
 
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import type { PublicClient } from "viem";
@@ -75,6 +76,94 @@ function Shell({ children, right }: { children: React.ReactNode; right?: React.R
       </nav>
       <div className="mx-auto flex max-w-[720px] flex-col gap-5 pt-6 pb-24">{children}</div>
     </main>
+  );
+}
+
+type StopState = {
+  guardians: `0x${string}`[];
+  /** The live cancel for the current transfer, if one is open. */
+  open?: { id: bigint; approved: boolean[] };
+};
+
+/**
+ * Finds the cancel proposal that belongs to the pending transfer. A proposal made for an earlier
+ * transfer is stale; we check by simulating an approval from a guardian who hasn't approved yet.
+ */
+function useStopState(publicClient: PublicClient | undefined, hasPending: boolean) {
+  return useQuery({
+    queryKey: ["stop-state", VAULT, hasPending],
+    enabled: Boolean(publicClient) && hasPending,
+    refetchInterval: 8_000,
+    queryFn: async (): Promise<StopState> => {
+      const pc = publicClient!;
+      const read = <T,>(functionName: string, args: readonly unknown[] = []) =>
+        pc.readContract({ address: VAULT, abi: VAULT_ABI, functionName, args } as never) as Promise<T>;
+      const guardians = await read<`0x${string}`[]>("guardians");
+      const count = await read<bigint>("proposalCount");
+      const now = BigInt(Math.floor(Date.now() / 1000));
+      for (let id = count - 1n; id >= 0n && id >= count - 6n; id--) {
+        const [action, , , approvals, executed] = await read<[number, bigint, bigint, number, boolean, string]>("proposalInfo", [id]);
+        if (action !== CANCEL || executed || approvals === 0) continue;
+        const [, expiresAt] = await read<[bigint, bigint, number, boolean]>("proposalTimes", [id]);
+        if (expiresAt <= now) continue;
+        const approved = await Promise.all(guardians.map((g) => read<boolean>("approvedBy", [id, g])));
+        const tester = guardians.find((_, i) => !approved[i]);
+        if (!tester) continue;
+        try {
+          await pc.simulateContract({ address: VAULT, abi: VAULT_ABI, functionName: "approve", args: [id], account: tester });
+        } catch {
+          continue; // stale: made for an earlier transfer
+        }
+        return { guardians, open: { id, approved } };
+      }
+      return { guardians };
+    },
+  });
+}
+
+function StopProgress({ state, me }: { state: StopState; me?: string }) {
+  const count = state.open ? state.open.approved.filter(Boolean).length : 0;
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between">
+        <span>STOP APPROVALS</span>
+        <span className={count > 0 ? "text-gold" : "text-dim"}>{count} / 2</span>
+      </div>
+      <div className="grid grid-cols-2 gap-2" aria-hidden="true">
+        {[0, 1].map((i) => (
+          <div key={i} className="h-2.5 overflow-hidden bg-chalk/10">
+            <div
+              className={`h-full bg-gold transition-[width] duration-700 ease-out ${
+                i < count ? "w-full" : i === count && count > 0 ? "stop-waiting w-full" : "w-0"
+              }`}
+            />
+          </div>
+        ))}
+      </div>
+      <ul className="flex flex-col gap-2">
+        {state.guardians.map((g, i) => {
+          const done = state.open?.approved[i] ?? false;
+          const isMe = me !== undefined && g.toLowerCase() === me.toLowerCase();
+          return (
+            <li key={g} className="flex items-center justify-between gap-3">
+              <span className={isMe ? "text-chalk" : "text-dim"}>
+                Guardian {i + 1} · {short(g)}
+                {isMe ? " (you)" : ""}
+              </span>
+              {done ? (
+                <span className="text-gold">APPROVED ✓</span>
+              ) : state.open ? (
+                <span className="text-dim">
+                  WAITING<span className="blink">…</span>
+                </span>
+              ) : (
+                <span className="text-dim/60">—</span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 
@@ -194,34 +283,33 @@ export function GuardianApp() {
     }
   };
 
-  /** Approves an open cancel another guardian started, or starts one (it runs on the second approval). */
+  const stopState = useStopState(publicClient as PublicClient | undefined, hasPending);
+  const myIndex = stopState.data?.guardians.findIndex((x) => x.toLowerCase() === address?.toLowerCase()) ?? -1;
+  const iApproved = myIndex >= 0 && (stopState.data?.open?.approved[myIndex] ?? false);
+
+  /** Approves the open cancel if there is one, otherwise starts it. Never starts a second one. */
   const stop = async () => {
-    if (!publicClient || !walletClient || !address) return;
+    if (!publicClient || !walletClient || !address || iApproved) return;
     setStopping(true);
     try {
-      const read = <T,>(functionName: string, args: readonly unknown[] = []) =>
-        publicClient.readContract({ address: VAULT, abi: VAULT_ABI, functionName, args } as never) as Promise<T>;
-      const count = await read<bigint>("proposalCount");
-      let openId: bigint | undefined;
-      for (let id = count - 1n; id >= 0n && id >= count - 5n; id--) {
-        const [action, , , approvals, executed] = await read<[number, bigint, bigint, number, boolean, string]>("proposalInfo", [id]);
-        const [, expiresAt] = await read<[bigint, bigint, number, boolean]>("proposalTimes", [id]);
-        const mine = await read<boolean>("approvedBy", [id, address]);
-        if (action === CANCEL && !executed && approvals > 0 && !mine && Number(expiresAt) > now) {
-          openId = id;
-          break;
-        }
+      const fresh = (await stopState.refetch()).data;
+      const open = fresh?.open;
+      const idx = fresh?.guardians.findIndex((x) => x.toLowerCase() === address.toLowerCase()) ?? -1;
+      if (open && idx >= 0 && open.approved[idx]) {
+        toast("You already approved. Waiting for another guardian.");
+        return;
       }
-      const hash =
-        openId === undefined
-          ? await walletClient.writeContract({ address: VAULT, abi: VAULT_ABI, functionName: "proposeAction", args: [CANCEL], chain: CHAIN, ...FEES })
-          : await walletClient.writeContract({ address: VAULT, abi: VAULT_ABI, functionName: "approve", args: [openId], chain: CHAIN, ...FEES });
+      const hash = open
+        ? await walletClient.writeContract({ address: VAULT, abi: VAULT_ABI, functionName: "approve", args: [open.id], chain: CHAIN, ...FEES })
+        : await walletClient.writeContract({ address: VAULT, abi: VAULT_ABI, functionName: "proposeAction", args: [CANCEL], chain: CHAIN, ...FEES });
       await publicClient.waitForTransactionReceipt({ hash });
       const { data: after } = await refetch();
+      await stopState.refetch();
       const stillPending = Boolean(after?.[2]?.result);
-      toast.success(stillPending ? "Stop requested. One more guardian must approve." : "Transfer stopped");
+      toast.success(stillPending ? "Your approval is in. Waiting for one more guardian." : "Transfer stopped");
     } catch (e) {
-      toast.error((e as Error).message.split("\n")[0]?.slice(0, 140) ?? "Failed");
+      const msg = (e as Error).message.split("\n")[0] ?? "Failed";
+      toast.error(/rejected|denied/iu.test(msg) ? "Cancelled in wallet" : msg.slice(0, 140));
     } finally {
       setStopping(false);
     }
@@ -333,13 +421,23 @@ export function GuardianApp() {
           <>
             <div className="mt-2 font-sans text-2xl font-medium">To {short(pendingTo)}</div>
             <div className="mt-1 text-dim">{left > 0 ? `Arrives in ${h} h ${m} m` : "Can be released now"}</div>
+            <div className="mt-5 mb-5 border-t-2 border-dashed border-chalk/50" />
+            {stopState.data ? <StopProgress state={stopState.data} me={address} /> : <span className="text-dim">Loading approvals…</span>}
             {isGuardian && (
-              <div className="mt-5 flex flex-col gap-3">
-                <p className="text-dim">Call them first. Stopping it on-chain is visible and could tip off an attacker.</p>
-                <div className="max-w-xs">
-                  <Button danger onClick={stop} disabled={stopping}>
-                    {stopping ? "SENDING…" : "STOP THIS TRANSFER"}
-                  </Button>
+              <div className="mt-6 flex flex-col gap-3">
+                {!iApproved && (
+                  <p className="text-dim">Call them first. Stopping it on-chain is visible and could tip off an attacker.</p>
+                )}
+                <div className="max-w-sm">
+                  {iApproved ? (
+                    <Button ghost disabled>
+                      WAITING FOR ANOTHER GUARDIAN
+                    </Button>
+                  ) : (
+                    <Button danger onClick={stop} disabled={stopping || !stopState.data}>
+                      {stopping ? "CONFIRM IN WALLET…" : stopState.data?.open ? "APPROVE STOP (2 / 2)" : "STOP THIS TRANSFER (1 / 2)"}
+                    </Button>
+                  )}
                 </div>
               </div>
             )}
