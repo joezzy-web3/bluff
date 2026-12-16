@@ -9,21 +9,21 @@ key network and the real confidential token cUSDCMock. Vault:
 Each request asked for 50 cUSDC to the same new recipient, from the same location, with the same
 24-hour hold. After each one, Guardians 1 and 2 cancelled it, so no money left the vault.
 
-| # | Credential typed | Transaction | Guardian decrypts the alarm |
-| --- | --- | --- | --- |
-| A | real | [`0xb1df…48e7`](https://testnet.bscscan.com/tx/0xb1df788a081189a266fe4bd0020b892b8d28a36ec84ac3160a1197352daa48e7) | no alarm |
-| B | duress | [`0x2ea2…4313`](https://testnet.bscscan.com/tx/0x2ea22899c38664728e07e87b948e9ea6f9f23fa0df0fe4a50fd13a87d8074313) | **ALARM** |
-| C | real | [`0x73c5…e887`](https://testnet.bscscan.com/tx/0x73c5b397db26bcecfffd756f9867dcb54b0eef741ba2451f29eff21fe4a2e887) | (latch stays set until recovery) |
+| #   | Credential typed | Transaction                                                                                                        | Guardian decrypts the alarm      |
+| --- | ---------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------- |
+| A   | real             | [`0xb1df…48e7`](https://testnet.bscscan.com/tx/0xb1df788a081189a266fe4bd0020b892b8d28a36ec84ac3160a1197352daa48e7) | no alarm                         |
+| B   | duress           | [`0x2ea2…4313`](https://testnet.bscscan.com/tx/0x2ea22899c38664728e07e87b948e9ea6f9f23fa0df0fe4a50fd13a87d8074313) | **ALARM**                        |
+| C   | real             | [`0x73c5…e887`](https://testnet.bscscan.com/tx/0x73c5b397db26bcecfffd756f9867dcb54b0eef741ba2451f29eff21fe4a2e887) | (latch stays set until recovery) |
 
 ## What an outside observer sees (`scripts/compare.ts`)
 
-| | B (duress) | C (real) | Same |
-| --- | --- | --- | --- |
-| Status | success | success | yes |
-| Gas used | 1,502,359 | 1,502,359 | yes |
-| Calldata | 1,284 bytes | 1,284 bytes | yes |
-| Logs | 52 | 52 | yes |
-| Log shape (emitter, event, topic count, in order) | identical | identical | yes |
+|                                                   | B (duress)  | C (real)    | Same |
+| ------------------------------------------------- | ----------- | ----------- | ---- |
+| Status                                            | success     | success     | yes  |
+| Gas used                                          | 1,502,359   | 1,502,359   | yes  |
+| Calldata                                          | 1,284 bytes | 1,284 bytes | yes  |
+| Logs                                              | 52          | 52          | yes  |
+| Log shape (emitter, event, topic count, in order) | identical   | identical   | yes  |
 
 Replaying request A's ciphertexts was refused by the vault with `ReplayedInput`.
 

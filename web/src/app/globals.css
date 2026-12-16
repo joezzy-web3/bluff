@@ -1,0 +1,34 @@
+@import "tailwindcss";
+
+/* Bluff, Night Sheet: black hero with a gold glow, white sheets below. One accent: gold. */
+@theme {
+  --color-ink: #0b0b0c;
+  --color-ink-2: #1c1c20;
+  --color-ink-3: #2b2b30;
+  --color-paper: #ffffff;
+  --color-mist: #f4f4f5;
+  --color-line: #e4e4e7;
+  --color-muted: #52525b;
+  --color-soft: #a1a1aa;
+  --color-gold: #f0b90b;
+  --color-gold-ink: #8a5a00;
+  --color-alarm: #dc2626;
+  --color-alarm-ink: #b91c1c;
+  --font-sans: "Inter Variable", system-ui, sans-serif;
+  --font-mono: "Roboto Mono", ui-monospace, monospace;
+  --radius-sheet: 40px;
+}
+
+html {
+  background: var(--color-ink);
+}
+
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-gold);
+  outline-offset: 3px;
+}
