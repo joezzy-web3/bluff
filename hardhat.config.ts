@@ -50,6 +50,14 @@ export default defineConfig({
       // never from a file in the repo.
       accounts: [configVariable('BSC_TESTNET_PRIVATE_KEY')],
     },
+    bscTestnetGuardians: {
+      type: 'http',
+      chainType: 'l1',
+      chainId: 97,
+      url: 'https://data-seed-prebsc-1-s1.bnbchain.org:8545',
+      // Guardian 1 and Guardian 2, for testnet runs only (keystore: GUARDIAN_1_KEY, GUARDIAN_2_KEY).
+      accounts: [configVariable('GUARDIAN_1_KEY'), configVariable('GUARDIAN_2_KEY')],
+    },
     sepolia: {
       type: 'http',
       chainType: 'l1',

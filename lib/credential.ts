@@ -87,3 +87,8 @@ export function pinPairProblem(real: string, duress: string): string | undefined
   if (real === duress) return 'the two PINs must differ';
   return undefined;
 }
+
+/** Packs a location as (lat + 90) * 1e5 << 32 | (lon + 180) * 1e5, the vault's euint64 format. */
+export function packLocation(lat: number, lon: number): bigint {
+  return (BigInt(Math.round((lat + 90) * 1e5)) << 32n) | BigInt(Math.round((lon + 180) * 1e5));
+}

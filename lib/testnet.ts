@@ -30,3 +30,32 @@ export function deployedVault(chainId: number): `0x${string}` {
   if (address === undefined) throw new Error(`no BluffVault in ${file}; deploy first`);
   return address;
 }
+
+type DecryptClient = Awaited<ReturnType<typeof createTestnetFhevm>>;
+type Signer = { account: { address: `0x${string}` }; signTypedData: (data: never) => Promise<`0x${string}`> };
+
+/** Decrypts one handle for `user` (who must hold an ACL grant), with a one-day signed permit. */
+export async function userDecrypt(
+  fhevm: DecryptClient,
+  handle: `0x${string}`,
+  contractAddress: `0x${string}`,
+  user: Signer,
+) {
+  const transportKeyPair = await fhevm.generateTransportKeyPair();
+  const signedPermit = await fhevm.signLegacyDecryptionPermit({
+    contractAddresses: [contractAddress],
+    startTimestamp: Math.floor(Date.now() / 1000) - 60,
+    durationSeconds: 24 * 3600,
+    signerAddress: user.account.address,
+    signer: user as never,
+    transportKeyPair,
+  });
+  const [value] = await fhevm.decryptValues({
+    encryptedValues: [handle],
+    contractAddress,
+    transportKeyPair,
+    signedPermit,
+  });
+  if (value === undefined) throw new Error('decryption returned nothing');
+  return value.value;
+}
