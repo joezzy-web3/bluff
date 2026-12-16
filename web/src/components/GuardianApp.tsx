@@ -14,6 +14,7 @@ import {
   useWalletClient,
 } from "wagmi";
 
+import { Logo } from "@/components/Logo";
 import { unpackLocation, unpackNote } from "@/lib/credential";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
 import { CHAIN, FEES, VAULT, VAULT_ABI } from "@/lib/vault";
@@ -69,8 +70,9 @@ function Shell({ children, right }: { children: React.ReactNode; right?: React.R
   return (
     <main className="min-h-dvh bg-void px-6 lg:px-28">
       <nav className="flex items-center justify-between gap-6 py-8">
-        <span className="text-[26px] font-semibold tracking-[-.03em]">
-          BLUFF® <span className="font-mono text-sm font-normal tracking-[.08em] text-gold">GUARDIAN</span>
+        <span className="flex items-center gap-3">
+          <Logo size={36} />
+          <span className="font-mono text-sm tracking-[.08em] text-gold">GUARDIAN</span>
         </span>
         {right}
       </nav>

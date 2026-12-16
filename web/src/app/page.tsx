@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { Hand } from "@/components/Hand";
+import { Logo } from "@/components/Logo";
 
 const REPO = "https://github.com/joezzy-web3/bluff";
 const EVIDENCE = `${REPO}/blob/main/docs/testnet-evidence.md`;
@@ -66,7 +67,7 @@ export default function Home() {
         <div className="pixel-field hills absolute inset-x-0 bottom-0 h-[330px]" aria-hidden="true" />
 
         <nav className="relative z-20 flex items-center justify-between gap-6 py-8">
-          <span className="text-[30px] font-semibold tracking-[-.03em]">BLUFF®</span>
+          <Logo />
           <div className="hidden gap-11 font-mono text-[15px] md:flex">
             <a className="hover:text-gold" href="#how">How it works</a>
             <a className="hover:text-gold" href="#proof">Proof</a>
