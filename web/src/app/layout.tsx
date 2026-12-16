@@ -1,19 +1,20 @@
 import type { Metadata } from "next";
-import "@fontsource-variable/inter";
-import "@fontsource/roboto-mono/400.css";
-import "@fontsource/roboto-mono/500.css";
+import "@fontsource-variable/space-grotesk";
+import "@fontsource-variable/bricolage-grotesque";
+import "@fontsource/space-mono/400.css";
+import "@fontsource/space-mono/700.css";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Bluff · the vault with a poker face",
+  title: "Bluff · a crypto vault with a panic PIN",
   description:
-    "A vault where the attacker can't tell you raised the alarm. Two PINs, same payout. Built on Zama FHE on BNB Chain.",
+    "Forced to send your crypto? Type your fake PIN. The transfer looks normal. Your trusted people get a silent SOS. Built on Zama FHE on BNB Chain.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en">
-      <body className="min-h-dvh bg-ink text-paper">{children}</body>
+      <body className="min-h-dvh bg-void text-chalk">{children}</body>
     </html>
   );
 }
