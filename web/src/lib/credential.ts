@@ -58,3 +58,17 @@ export function currentLocation(timeoutMs = 4000): Promise<bigint> {
     );
   });
 }
+
+/** Reverses the vault's location packing. Returns undefined for an empty slot. */
+export function unpackLocation(packed: bigint): { lat: number; lon: number } | undefined {
+  if (packed === 0n) return undefined;
+  const lat = Number(packed >> 32n) / 1e5 - 90;
+  const lon = Number(packed & 0xffffffffn) / 1e5 - 180;
+  return { lat, lon };
+}
+
+/** Reverses the SOS note packing: four 32-byte words, space padded. */
+export function unpackNote(words: readonly bigint[]): string {
+  const bytes = words.flatMap((w) => Array.from({ length: 32 }, (_, i) => Number((w >> BigInt(8 * (31 - i))) & 0xffn)));
+  return new TextDecoder().decode(new Uint8Array(bytes)).replace(/\0+$/u, "").trim();
+}

@@ -1,0 +1,334 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import type { PublicClient } from "viem";
+import {
+  useAccount,
+  useConnect,
+  useDisconnect,
+  usePublicClient,
+  useReadContracts,
+  useSwitchChain,
+  useWalletClient,
+} from "wagmi";
+
+import { unpackLocation, unpackNote } from "@/lib/credential";
+import { getFhevm, userDecrypt } from "@/lib/fhe";
+import { CHAIN, FEES, VAULT, VAULT_ABI } from "@/lib/vault";
+
+// The guardian watch. Guardians decrypt the alarm only; alert contacts also get the SOS note and
+// both locations. Everything is decrypted in this tab after a gas-free signature.
+
+const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+const ZERO = /^0x0*$/u;
+const CANCEL = 0;
+
+type Alert = { note?: string; first?: { lat: number; lon: number }; latest?: { lat: number; lon: number } };
+
+function Hud({ children, className = "" }: { children: React.ReactNode; className?: string }) {
+  return (
+    <div className={`rounded-xl border-[1.5px] border-chalk/70 bg-void font-mono text-[13px] tracking-[.04em] ${className}`}>
+      {children}
+    </div>
+  );
+}
+
+function Button({
+  children,
+  onClick,
+  disabled,
+  ghost,
+  danger,
+}: {
+  children: React.ReactNode;
+  onClick?: () => void;
+  disabled?: boolean;
+  ghost?: boolean;
+  danger?: boolean;
+}) {
+  const look = ghost
+    ? "border-[1.5px] border-chalk/40 text-chalk hover:border-chalk"
+    : danger
+      ? "bg-alarm text-chalk hover:brightness-110"
+      : "bg-gold text-void hover:brightness-110";
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`w-full px-6 py-4 font-mono text-[15px] font-bold tracking-[.04em] transition disabled:cursor-not-allowed disabled:opacity-40 ${look}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function Shell({ children, right }: { children: React.ReactNode; right?: React.ReactNode }) {
+  return (
+    <main className="min-h-dvh bg-void px-6 lg:px-28">
+      <nav className="flex items-center justify-between gap-6 py-8">
+        <span className="text-[26px] font-semibold tracking-[-.03em]">
+          BLUFF® <span className="font-mono text-sm font-normal tracking-[.08em] text-gold">GUARDIAN</span>
+        </span>
+        {right}
+      </nav>
+      <div className="mx-auto flex max-w-[720px] flex-col gap-5 pt-6 pb-24">{children}</div>
+    </main>
+  );
+}
+
+function MapLink({ label, loc }: { label: string; loc?: { lat: number; lon: number } }) {
+  if (!loc) return null;
+  const coords = `${loc.lat.toFixed(5)}, ${loc.lon.toFixed(5)}`;
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-dim">{label}</span>
+      <a
+        className="text-lg text-gold underline-offset-4 hover:underline"
+        href={`https://www.openstreetmap.org/?mlat=${loc.lat}&mlon=${loc.lon}#map=16/${loc.lat}/${loc.lon}`}
+        target="_blank"
+        rel="noreferrer"
+      >
+        {coords} →
+      </a>
+    </div>
+  );
+}
+
+export function GuardianApp() {
+  const { address, chainId, isConnected } = useAccount();
+  const { connect, connectors, isPending: connecting } = useConnect();
+  const { disconnect } = useDisconnect();
+  const { switchChain } = useSwitchChain();
+  const publicClient = usePublicClient({ chainId: CHAIN.id });
+  const { data: walletClient } = useWalletClient();
+
+  const me = address ?? "0x0000000000000000000000000000000000000000";
+  const { data, refetch, isLoading } = useReadContracts({
+    contracts: [
+      { address: VAULT, abi: VAULT_ABI, functionName: "isGuardian", args: [me], chainId: CHAIN.id },
+      { address: VAULT, abi: VAULT_ABI, functionName: "isContact", args: [me], chainId: CHAIN.id },
+      { address: VAULT, abi: VAULT_ABI, functionName: "hasPending", chainId: CHAIN.id },
+      { address: VAULT, abi: VAULT_ABI, functionName: "pendingTo", chainId: CHAIN.id },
+      { address: VAULT, abi: VAULT_ABI, functionName: "releaseAt", chainId: CHAIN.id },
+      { address: VAULT, abi: VAULT_ABI, functionName: "owner", chainId: CHAIN.id },
+    ],
+    query: { enabled: Boolean(address), refetchInterval: 15_000 },
+  });
+  const [g, c, hp, pt, ra, ow] = (data ?? []).map((r) => r.result);
+  const isGuardian = Boolean(g);
+  const isContact = Boolean(c);
+  const hasPending = Boolean(hp);
+  const pendingTo = pt as `0x${string}` | undefined;
+  const releaseAt = ra === undefined ? undefined : Number(ra as bigint);
+  const owner = ow as `0x${string}` | undefined;
+
+  const [checking, setChecking] = useState(false);
+  const [alarm, setAlarm] = useState<boolean>();
+  const [alert, setAlert] = useState<Alert>();
+  const [stopping, setStopping] = useState(false);
+  const [now, setNow] = useState(0);
+  useEffect(() => {
+    const tick = () => setNow(Math.floor(Date.now() / 1000));
+    const first = setTimeout(tick, 0);
+    const t = setInterval(tick, 30_000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(t);
+    };
+  }, []);
+
+  // Start the large key download early.
+  useEffect(() => {
+    if ((isGuardian || isContact) && publicClient) void getFhevm(publicClient as PublicClient).catch(() => undefined);
+  }, [isGuardian, isContact, publicClient]);
+
+  const check = async () => {
+    if (!publicClient || !walletClient) return;
+    setChecking(true);
+    try {
+      const fhevm = await getFhevm(publicClient as PublicClient);
+      const latch = await publicClient.readContract({ address: VAULT, abi: VAULT_ABI, functionName: "latchHandle" });
+      const handles: `0x${string}`[] = [latch];
+      let alertHandles: readonly [readonly `0x${string}`[], `0x${string}`, `0x${string}`] | undefined;
+      if (isContact) {
+        alertHandles = await publicClient.readContract({ address: VAULT, abi: VAULT_ABI, functionName: "alertHandles" });
+        const [note, first, latest] = alertHandles;
+        if (![...note, first, latest].some((h) => ZERO.test(h))) handles.push(...note, first, latest);
+      }
+      const values = await userDecrypt(fhevm, handles, VAULT, walletClient as never);
+      const raised = values[0] === true;
+      setAlarm(raised);
+      if (raised && values.length === 7) {
+        const words = values.slice(1, 5).map((v) => BigInt(v as bigint));
+        setAlert({
+          note: unpackNote(words) || undefined,
+          first: unpackLocation(BigInt(values[5] as bigint)),
+          latest: unpackLocation(BigInt(values[6] as bigint)),
+        });
+      } else setAlert(undefined);
+    } catch (e) {
+      const msg = (e as Error).message.split("\n")[0] ?? "Check failed";
+      toast.error(/rejected|denied/iu.test(msg) ? "Signature cancelled" : msg.slice(0, 140));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  /** Approves an open cancel another guardian started, or starts one (it runs on the second approval). */
+  const stop = async () => {
+    if (!publicClient || !walletClient || !address) return;
+    setStopping(true);
+    try {
+      const read = <T,>(functionName: string, args: readonly unknown[] = []) =>
+        publicClient.readContract({ address: VAULT, abi: VAULT_ABI, functionName, args } as never) as Promise<T>;
+      const count = await read<bigint>("proposalCount");
+      let openId: bigint | undefined;
+      for (let id = count - 1n; id >= 0n && id >= count - 5n; id--) {
+        const [action, , , approvals, executed] = await read<[number, bigint, bigint, number, boolean, string]>("proposalInfo", [id]);
+        const [, expiresAt] = await read<[bigint, bigint, number, boolean]>("proposalTimes", [id]);
+        const mine = await read<boolean>("approvedBy", [id, address]);
+        if (action === CANCEL && !executed && approvals > 0 && !mine && Number(expiresAt) > now) {
+          openId = id;
+          break;
+        }
+      }
+      const hash =
+        openId === undefined
+          ? await walletClient.writeContract({ address: VAULT, abi: VAULT_ABI, functionName: "proposeAction", args: [CANCEL], chain: CHAIN, ...FEES })
+          : await walletClient.writeContract({ address: VAULT, abi: VAULT_ABI, functionName: "approve", args: [openId], chain: CHAIN, ...FEES });
+      await publicClient.waitForTransactionReceipt({ hash });
+      const { data: after } = await refetch();
+      const stillPending = Boolean(after?.[2]?.result);
+      toast.success(stillPending ? "Stop requested. One more guardian must approve." : "Transfer stopped");
+    } catch (e) {
+      toast.error((e as Error).message.split("\n")[0]?.slice(0, 140) ?? "Failed");
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  const chip = address ? (
+    <button
+      type="button"
+      onClick={() => disconnect()}
+      title="Disconnect"
+      className="border-[1.5px] border-chalk/40 px-3 py-1.5 font-mono text-xs hover:border-chalk"
+    >
+      {short(address)}
+    </button>
+  ) : null;
+
+  if (!isConnected) {
+    return (
+      <Shell>
+        <h1 className="text-6xl leading-[.9] font-semibold tracking-[-.05em] sm:text-8xl">Watch over a friend.</h1>
+        <p className="max-w-md font-mono text-dim">Connect the wallet they listed as a guardian or alert contact.</p>
+        <div className="max-w-sm">
+          {(connectors.length > 1 ? connectors.filter((x) => x.id !== "injected") : connectors).map((x) => (
+            <Button key={x.uid} onClick={() => connect({ connector: x })} disabled={connecting}>
+              {connecting ? "CONNECTING…" : x.id === "injected" ? "CONNECT WALLET" : `CONNECT ${x.name.toUpperCase()}`}
+            </Button>
+          ))}
+        </div>
+      </Shell>
+    );
+  }
+  if (chainId !== CHAIN.id) {
+    return (
+      <Shell right={chip}>
+        <p className="font-mono text-dim">Switch to BNB Smart Chain testnet.</p>
+        <div className="max-w-sm">
+          <Button onClick={() => switchChain({ chainId: CHAIN.id })}>SWITCH NETWORK</Button>
+        </div>
+      </Shell>
+    );
+  }
+  if (isLoading) {
+    return (
+      <Shell right={chip}>
+        <p className="font-mono text-dim">Loading…</p>
+      </Shell>
+    );
+  }
+  if (!isGuardian && !isContact) {
+    return (
+      <Shell right={chip}>
+        <p className="font-mono text-dim">This wallet isn&apos;t a guardian or alert contact on this vault.</p>
+        <div className="max-w-sm">
+          <Button ghost onClick={() => disconnect()}>DISCONNECT</Button>
+        </div>
+      </Shell>
+    );
+  }
+
+  const role = [isGuardian && "GUARDIAN", isContact && "ALERT CONTACT"].filter(Boolean).join(" + ");
+  const left = releaseAt === undefined ? 0 : releaseAt - now;
+  const h = Math.max(0, Math.floor(left / 3600));
+  const m = Math.max(0, Math.floor((left % 3600) / 60));
+
+  return (
+    <Shell right={chip}>
+      <span className="font-mono text-sm tracking-[.08em] text-gold">YOU ARE: {role}</span>
+      {owner && <span className="-mt-3 font-mono text-sm text-dim">Watching vault of {short(owner)}</span>}
+
+      <Hud className="p-6">
+        <span>ALARM:</span>
+        <div
+          className={`mt-1 font-sans text-6xl font-medium tracking-[-.04em] ${
+            alarm === true ? "text-alarm" : alarm === false ? "text-chalk" : "text-dim"
+          }`}
+        >
+          {alarm === undefined ? "ENCRYPTED" : alarm ? "RAISED" : "QUIET"}
+          {alarm === undefined && <span className="blink text-gold">_</span>}
+        </div>
+        <div className="mt-3 mb-4 border-t-2 border-dashed border-chalk/50" />
+        <p className="text-dim">
+          {alarm === undefined
+            ? "Only you can read this. Your wallet signs a free permit; nothing goes on-chain."
+            : alarm
+              ? "They typed their fake PIN. They may be under threat right now."
+              : "No fake PIN has been used."}
+        </p>
+        <div className="mt-5 max-w-xs">
+          <Button onClick={check} disabled={checking} ghost={alarm !== undefined}>
+            {checking ? "DECRYPTING…" : alarm === undefined ? "CHECK ALARM" : "CHECK AGAIN"}
+          </Button>
+        </div>
+      </Hud>
+
+      {alarm && alert && (
+        <Hud className="flex flex-col gap-5 border-alarm p-6">
+          <span className="text-alarm">SOS NOTE</span>
+          <p className="font-sans text-2xl leading-snug font-medium">{alert.note ?? "(no note)"}</p>
+          <div className="border-t-2 border-dashed border-chalk/50" />
+          <MapLink label="LOCATION AT FIRST ALARM" loc={alert.first} />
+          <MapLink label="LATEST LOCATION" loc={alert.latest} />
+        </Hud>
+      )}
+
+      <Hud className="p-6">
+        <span>PENDING TRANSFER:</span>
+        {hasPending && pendingTo ? (
+          <>
+            <div className="mt-2 font-sans text-2xl font-medium">To {short(pendingTo)}</div>
+            <div className="mt-1 text-dim">{left > 0 ? `Arrives in ${h} h ${m} m` : "Can be released now"}</div>
+            {isGuardian && (
+              <div className="mt-5 flex flex-col gap-3">
+                <p className="text-dim">Call them first. Stopping it on-chain is visible and could tip off an attacker.</p>
+                <div className="max-w-xs">
+                  <Button danger onClick={stop} disabled={stopping}>
+                    {stopping ? "SENDING…" : "STOP THIS TRANSFER"}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="mt-2 font-sans text-2xl font-medium text-dim">None</div>
+        )}
+      </Hud>
+    </Shell>
+  );
+}

@@ -193,6 +193,7 @@ export default function Home() {
         <a className="hover:text-gold" href={`https://testnet.bscscan.com/address/${VAULT}`}>
           Vault {VAULT.slice(0, 6)}…{VAULT.slice(-4)}
         </a>
+        <Link className="hover:text-gold" href="/guardian">Guardian watch →</Link>
         <a className="hover:text-gold" href="https://x.com/joezzyweb3">by @joezzyweb3</a>
       </footer>
     </main>
