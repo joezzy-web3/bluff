@@ -1,14 +1,14 @@
-import { createInterface } from 'node:readline/promises';
-
 import { network } from 'hardhat';
 
-import { deriveSecret, generatePhrasePair, packNote } from '../lib/credential.js';
+import { deriveSecret, generatePhrasePair, packNote, pinPairProblem } from '../lib/credential.js';
+import { ask } from '../lib/prompt.js';
 import { createTestnetFhevm, deployedVault } from '../lib/testnet.js';
 
 // One-time setup of the deployed vault: generates the real and duress phrases, then sends the
 // encrypted verifier, the encrypted ceilings X and P, and the encrypted SOS note.
 // Usage: npx hardhat run scripts/setup.ts --network bscTestnet
 // Ceilings in whole cUSDC (6 decimals): BLUFF_CAP_DAY (default 100), BLUFF_CAP_WINDOW (default 500).
+// BLUFF_CREDENTIAL=pin lets you choose a 6-digit real PIN and duress PIN instead of generated phrases.
 
 const DECIMALS = 10n ** 6n;
 const capDay = BigInt(process.env.BLUFF_CAP_DAY ?? '100') * DECIMALS;
@@ -28,14 +28,28 @@ const encrypt = (values: { type: string; value: bigint }[]) =>
   fhevm.encryptValues({ values, contractAddress: vault.address, userAddress: ownerAddress });
 
 if (!(await vault.read.isSetup())) {
-  const { real, duress } = generatePhrasePair();
-  console.log('\nWrite these on paper now. They are shown once and stored nowhere.');
-  console.log(`  REAL   : ${real}`);
-  console.log(`  DURESS : ${duress}\n`);
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  await rl.question('Press Enter once both are written down... ');
-  rl.close();
-  console.clear();
+  let real: string;
+  if (process.env.BLUFF_CREDENTIAL === 'pin') {
+    for (;;) {
+      const r = await ask('Choose your REAL PIN (6 digits, hidden): ', true);
+      const d = await ask('Choose your DURESS PIN (6 digits, hidden): ', true);
+      const again = await ask('Type the REAL PIN again (hidden): ', true);
+      const problem = again === r ? pinPairProblem(r, d) : 'the real PIN did not match';
+      if (problem === undefined) {
+        real = r;
+        break;
+      }
+      console.log(`Try again: ${problem}.`);
+    }
+  } else {
+    const pair = generatePhrasePair();
+    real = pair.real;
+    console.log('\nWrite these on paper now. They are shown once and stored nowhere.');
+    console.log(`  REAL   : ${pair.real}`);
+    console.log(`  DURESS : ${pair.duress}\n`);
+    await ask('Press Enter once both are written down... ');
+    console.clear();
+  }
 
   const verifier = await deriveSecret(real, chainId, vault.address);
   const enc = await encrypt([
@@ -54,9 +68,7 @@ if (!(await vault.read.isSetup())) {
 }
 
 if (!(await vault.read.noteSet())) {
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const text = await rl.question('SOS note for your alert contacts (max 128 characters, set once): ');
-  rl.close();
+  const text = await ask('SOS note for your alert contacts (max 128 characters, set once): ');
   const enc = await encrypt(packNote(text).map((value) => ({ type: 'euint256', value })));
   const handles = enc.encryptedValues as unknown as readonly [
     `0x${string}`,

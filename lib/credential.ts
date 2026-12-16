@@ -60,3 +60,30 @@ export function unpackNote(words: readonly bigint[]): string {
   const bytes = words.flatMap((w) => Array.from({ length: 32 }, (_, i) => Number((w >> BigInt(8 * (31 - i))) & 0xffn)));
   return new TextDecoder().decode(new Uint8Array(bytes)).replace(/\0+$/u, '').trimEnd();
 }
+
+// ---------- PIN option ----------
+// A 6-digit PIN is safe in Bluff's model: the verifier is encrypted and usable only by the contract,
+// so there is nothing to guess offline, and on-chain guesses never reveal a result. The 6-word
+// phrase stays available for maximum protection. The user picks both PINs.
+
+export const PIN_DIGITS = 6;
+
+/** Why a PIN is refused, or undefined when it is acceptable. */
+export function pinProblem(pin: string): string | undefined {
+  if (!new RegExp(`^\\d{${String(PIN_DIGITS)}}$`, 'u').test(pin))
+    return `a PIN is exactly ${String(PIN_DIGITS)} digits`;
+  if (/^(\d)\1+$/u.test(pin)) return 'all digits are the same';
+  const steps = [...pin].slice(1).map((d, i) => Number(d) - Number(pin[i]));
+  if (steps.every((s) => s === 1) || steps.every((s) => s === -1)) return 'digits run in sequence';
+  return undefined;
+}
+
+/** Checks a real and duress PIN pair; returns the first problem found. */
+export function pinPairProblem(real: string, duress: string): string | undefined {
+  const r = pinProblem(real);
+  if (r !== undefined) return `real PIN: ${r}`;
+  const d = pinProblem(duress);
+  if (d !== undefined) return `duress PIN: ${d}`;
+  if (real === duress) return 'the two PINs must differ';
+  return undefined;
+}

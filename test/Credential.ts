@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { deriveSecret, generatePhrasePair, normalisePhrase, packNote, unpackNote } from '../lib/credential.js';
+import {
+  deriveSecret,
+  generatePhrasePair,
+  normalisePhrase,
+  packNote,
+  pinPairProblem,
+  pinProblem,
+  unpackNote,
+} from '../lib/credential.js';
 
 const VAULT = '0x47e348a07BC2A0F7fdCacb135966637483d98683';
 
@@ -27,5 +35,15 @@ void describe('credential library', function () {
     const text = 'This is real. Call the police. Check my house first.';
     assert.equal(unpackNote(packNote(text)), text);
     assert.throws(() => packNote('x'.repeat(129)));
+  });
+
+  void it('accepts sensible 6-digit PINs and refuses weak or matching ones', async function () {
+    assert.equal(pinProblem('482915'), undefined);
+    for (const bad of ['12345', '1234567', '12a456', '111111', '123456', '654321'])
+      assert.notEqual(pinProblem(bad), undefined);
+    assert.equal(pinPairProblem('482915', '730264'), undefined);
+    assert.match(pinPairProblem('482915', '482915') ?? '', /differ/);
+    // A PIN derives through the same Argon2id path as a phrase.
+    assert.notEqual(await deriveSecret('482915', 97, VAULT), await deriveSecret('730264', 97, VAULT));
   });
 });
