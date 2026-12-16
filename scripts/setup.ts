@@ -2,7 +2,7 @@ import { network } from 'hardhat';
 
 import { deriveSecret, generatePhrasePair, packNote, pinPairProblem } from '../lib/credential.js';
 import { ask } from '../lib/prompt.js';
-import { createTestnetFhevm, deployedVault } from '../lib/testnet.js';
+import { createTestnetFhevm, deployedVault, FEES } from '../lib/testnet.js';
 
 // One-time setup of the deployed vault: generates the real and duress phrases, then sends the
 // encrypted verifier, the encrypted ceilings X and P, and the encrypted SOS note.
@@ -58,7 +58,7 @@ if (!(await vault.read.isSetup())) {
     { type: 'euint64', value: capWindow },
   ]);
   const [v, x, p] = enc.encryptedValues;
-  const hash = await vault.write.setup([v, enc.inputProof, x, enc.inputProof, p, enc.inputProof]);
+  const hash = await vault.write.setup([v, enc.inputProof, x, enc.inputProof, p, enc.inputProof], FEES);
   await publicClient.waitForTransactionReceipt({ hash });
   console.log(
     `setup done (X = ${String(capDay / DECIMALS)} cUSDC/day, P = ${String(capWindow / DECIMALS)} cUSDC/30 days): ${hash}`,
@@ -77,7 +77,7 @@ if (!(await vault.read.noteSet())) {
     `0x${string}`,
   ];
   const proofs = [enc.inputProof, enc.inputProof, enc.inputProof, enc.inputProof] as const;
-  const hash = await vault.write.setNote([handles, proofs]);
+  const hash = await vault.write.setNote([handles, proofs], FEES);
   await publicClient.waitForTransactionReceipt({ hash });
   console.log(`note set: ${hash}`);
 } else {

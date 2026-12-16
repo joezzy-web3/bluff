@@ -10,6 +10,9 @@ import { sepolia as sepoliaChain } from 'viem/chains';
 // mobile links even when the server is up. Give each attempt 5 s instead.
 net.setDefaultAutoSelectFamilyAttemptTimeout(5000);
 
+/** BSC testnet refuses tips under 0.1 gwei and auto-estimates sometimes go lower. Pass to every write. */
+export const FEES = { maxPriorityFeePerGas: 200_000_000n, maxFeePerGas: 2_000_000_000n } as const; // 0.2 / 2 gwei
+
 /** Retries a network step a few times with backoff, saying what failed. */
 export async function withRetry<T>(label: string, run: () => Promise<T>, attempts = 4): Promise<T> {
   for (let attempt = 1; ; attempt++) {

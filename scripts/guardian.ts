@@ -1,6 +1,6 @@
 import { network } from 'hardhat';
 
-import { createTestnetFhevm, deployedVault, userDecrypt } from '../lib/testnet.js';
+import { createTestnetFhevm, deployedVault, FEES, userDecrypt } from '../lib/testnet.js';
 
 // Guardian actions for testnet runs, signed by Guardian 1 and Guardian 2.
 // Usage: BLUFF_ACTION=alarm|cancel npx hardhat run scripts/guardian.ts --network bscTestnetGuardians
@@ -22,9 +22,22 @@ if (action === 'alarm') {
   console.log(alarm === true ? 'ALARM: duress was used' : 'no alarm');
 } else if (action === 'cancel') {
   const wait = async (hash: `0x${string}`) => (await publicClient.waitForTransactionReceipt({ hash })).status;
-  console.log('propose:', await wait(await vault.write.proposeAction([0], { account: g1.account })));
-  const id = (await vault.read.proposalCount()) - 1n;
-  console.log('approve:', await wait(await vault.write.approve([id], { account: g2.account })));
+  // Reuse an open cancel proposal if Guardian 1 already made one; otherwise propose.
+  const count = await vault.read.proposalCount();
+  let id = count - 1n;
+  const open =
+    count > 0n &&
+    (await vault.read.proposalInfo([id]))[0] === 0 &&
+    !(await vault.read.proposalInfo([id]))[4] &&
+    (await vault.read.approvedBy([id, g1.account.address])) &&
+    !(await vault.read.approvedBy([id, g2.account.address]));
+  if (open) {
+    console.log(`reusing open cancel proposal #${String(id)}`);
+  } else {
+    console.log('propose:', await wait(await vault.write.proposeAction([0], { account: g1.account, ...FEES })));
+    id = (await vault.read.proposalCount()) - 1n;
+  }
+  console.log('approve:', await wait(await vault.write.approve([id], { account: g2.account, ...FEES })));
   console.log('pending now:', await vault.read.hasPending());
 } else {
   throw new Error(`unknown BLUFF_ACTION ${action}`);

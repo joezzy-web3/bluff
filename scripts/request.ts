@@ -2,7 +2,7 @@ import { network } from 'hardhat';
 
 import { deriveSecret, packLocation } from '../lib/credential.js';
 import { ask } from '../lib/prompt.js';
-import { createTestnetFhevm, deployedVault, withRetry } from '../lib/testnet.js';
+import { createTestnetFhevm, deployedVault, FEES, withRetry } from '../lib/testnet.js';
 
 // Sends one withdrawal request. You type your REAL or DURESS phrase/PIN (hidden); nothing printed
 // or sent says which one it was. Usage: npx hardhat run scripts/request.ts --network bscTestnet
@@ -41,7 +41,7 @@ const enc = await withRetry('encryption', () =>
 );
 const [a, s, l] = enc.encryptedValues;
 step('sending the request transaction...');
-const hash = await vault.write.request([to, a, enc.inputProof, s, enc.inputProof, l, enc.inputProof]);
+const hash = await vault.write.request([to, a, enc.inputProof, s, enc.inputProof, l, enc.inputProof], FEES);
 await publicClient.waitForTransactionReceipt({ hash });
 const releaseAt = await vault.read.releaseAt();
 console.log(`request sent: ${hash}`);

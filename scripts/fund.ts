@@ -1,7 +1,7 @@
 import { network } from 'hardhat';
 import { parseAbi } from 'viem';
 
-import { deployedVault } from '../lib/testnet.js';
+import { deployedVault, FEES } from '../lib/testnet.js';
 
 // Funds the vault with test money: mints USDCMock (public test mint), then wraps it into the
 // confidential cUSDCMock straight to the vault, so the vault's balance is encrypted from the start.
@@ -34,6 +34,7 @@ const send = async (label: string, hash: `0x${string}`) => {
 await send(
   'minted USDCMock',
   await owner.writeContract({
+    ...FEES,
     address: USDC_MOCK,
     abi: erc20,
     functionName: 'mint',
@@ -42,10 +43,22 @@ await send(
 );
 await send(
   'approved wrapper',
-  await owner.writeContract({ address: USDC_MOCK, abi: erc20, functionName: 'approve', args: [token, amount] }),
+  await owner.writeContract({
+    ...FEES,
+    address: USDC_MOCK,
+    abi: erc20,
+    functionName: 'approve',
+    args: [token, amount],
+  }),
 );
 await send(
   `wrapped ${String(amount / 10n ** BigInt(decimals))} into the vault as cUSDC`,
-  await owner.writeContract({ address: token, abi: wrapper, functionName: 'wrap', args: [vault.address, amount] }),
+  await owner.writeContract({
+    ...FEES,
+    address: token,
+    abi: wrapper,
+    functionName: 'wrap',
+    args: [vault.address, amount],
+  }),
 );
 console.log('vault funded:', vault.address);
