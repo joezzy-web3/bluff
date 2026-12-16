@@ -78,20 +78,38 @@ function Shell({ children, right }: { children: React.ReactNode; right?: React.R
   );
 }
 
-function MapLink({ label, loc }: { label: string; loc?: { lat: number; lon: number } }) {
-  if (!loc) return null;
-  const coords = `${loc.lat.toFixed(5)}, ${loc.lon.toFixed(5)}`;
+function LocationCard({ label, loc }: { label: string; loc?: { lat: number; lon: number } }) {
+  // 0, 0 means the phone didn't share a location on that transfer (permission blocked or timed out).
+  const shared = loc !== undefined && !(Math.abs(loc.lat) < 1e-4 && Math.abs(loc.lon) < 1e-4);
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-3">
       <span className="text-dim">{label}</span>
-      <a
-        className="text-lg text-gold underline-offset-4 hover:underline"
-        href={`https://www.openstreetmap.org/?mlat=${loc.lat}&mlon=${loc.lon}#map=16/${loc.lat}/${loc.lon}`}
-        target="_blank"
-        rel="noreferrer"
-      >
-        {coords} →
-      </a>
+      {shared ? (
+        <>
+          <iframe
+            title={label}
+            src={`https://maps.google.com/maps?q=${loc.lat},${loc.lon}&z=16&output=embed`}
+            className="h-[280px] w-full rounded-lg border-[1.5px] border-chalk/30"
+            loading="lazy"
+            referrerPolicy="no-referrer"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-dim">
+              {loc.lat.toFixed(5)}, {loc.lon.toFixed(5)}
+            </span>
+            <a
+              className="bg-gold px-4 py-2.5 font-bold text-void hover:brightness-110"
+              href={`https://www.google.com/maps/search/?api=1&query=${loc.lat},${loc.lon}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              OPEN IN GOOGLE MAPS →
+            </a>
+          </div>
+        </>
+      ) : (
+        <span className="text-lg">Not shared on that transfer</span>
+      )}
     </div>
   );
 }
@@ -303,8 +321,9 @@ export function GuardianApp() {
           <span className="text-alarm">SOS NOTE</span>
           <p className="font-sans text-2xl leading-snug font-medium">{alert.note ?? "(no note)"}</p>
           <div className="border-t-2 border-dashed border-chalk/50" />
-          <MapLink label="LOCATION AT FIRST ALARM" loc={alert.first} />
-          <MapLink label="LATEST LOCATION" loc={alert.latest} />
+          <LocationCard label="LOCATION AT FIRST ALARM" loc={alert.first} />
+          <div className="border-t-2 border-dashed border-chalk/50" />
+          <LocationCard label="LATEST LOCATION (FROM THEIR MOST RECENT TRANSFER)" loc={alert.latest} />
         </Hud>
       )}
 
