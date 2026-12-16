@@ -46,7 +46,9 @@
   },
   "dependencies": {
     "@fhevm/solidity": "^0.14.9",
-    "encrypted-types": "^0.0.4"
+    "@scure/bip39": "^2.5.0",
+    "encrypted-types": "^0.0.4",
+    "hash-wasm": "^4.13.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
