@@ -96,14 +96,14 @@ export default function Home() {
 
         {/* Desktop: the hand on the right with the HUD readout above it. */}
         <AlarmBox className="absolute top-[120px] right-28 z-20 hidden xl:block" />
-        <div className="pointer-events-none absolute top-[300px] right-28 hidden h-[560px] w-[600px] origin-[50%_70%] scale-[.82] xl:block">
-          <Hand className="pointer-events-auto h-full w-full" />
+        <div className="pointer-events-none absolute top-[290px] right-28 hidden h-[560px] w-[600px] origin-[50%_70%] scale-[.72] xl:block">
+          <Hand className="pointer-events-auto h-full w-full [--spread:.62] [--tilt:.3]" />
         </div>
 
         {/* Phones and tablets: the hand under the text. */}
-        <div className="relative z-10 mx-auto mt-6 h-[260px] w-full max-w-[600px] sm:h-[330px] xl:hidden">
-          <div className="absolute top-0 left-1/2 h-[560px] w-[600px] -translate-x-1/2 origin-top scale-[.45] sm:scale-[.6]">
-            <Hand className="h-full w-full" />
+        <div className="relative z-10 mx-auto mt-6 h-[240px] w-full max-w-[600px] sm:h-[330px] xl:hidden">
+          <div className="absolute top-0 left-1/2 h-[560px] w-[600px] -translate-x-1/2 origin-top scale-[.4] sm:scale-[.6]">
+            <Hand className="h-full w-full [--spread:.5] [--tilt:.3]" />
           </div>
         </div>
 

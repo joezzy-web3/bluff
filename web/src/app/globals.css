@@ -111,7 +111,7 @@ body {
 }
 .hand:hover .card,
 .hand[data-open="true"] .card {
-  transform: translateX(var(--x)) translateY(var(--lift)) rotate(calc(var(--r) + var(--e)));
+  transform: translateX(calc(var(--x) * var(--spread, 1))) translateY(var(--lift)) rotate(calc(var(--r) + var(--e) * var(--tilt, 1)));
 }
 @keyframes deal {
   from {
