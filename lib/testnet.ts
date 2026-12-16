@@ -1,9 +1,29 @@
 import fs from 'node:fs';
+import net from 'node:net';
 
 import { bscTestnet, sepolia } from '@fhevm/sdk/chains';
 import { createFhevmClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig } from '@fhevm/sdk/viem';
 import { createPublicClient, http, type PublicClient } from 'viem';
 import { sepolia as sepoliaChain } from 'viem/chains';
+
+// Node gives each IPv6/IPv4 connection attempt 250 ms by default, which times out on slow or
+// mobile links even when the server is up. Give each attempt 5 s instead.
+net.setDefaultAutoSelectFamilyAttemptTimeout(5000);
+
+/** Retries a network step a few times with backoff, saying what failed. */
+export async function withRetry<T>(label: string, run: () => Promise<T>, attempts = 4): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run();
+    } catch (e) {
+      if (attempt >= attempts) throw e;
+      console.log(
+        `${label} failed (${(e as Error).message.split('\n')[0]}); retry ${String(attempt)}/${String(attempts - 1)} in ${String(5 * attempt)} s`,
+      );
+      await new Promise((r) => setTimeout(r, 5000 * attempt));
+    }
+  }
+}
 
 // BSC testnet shares Zama's testnet gateway; the FHE public key it uses is registered on Ethereum
 // Sepolia, so the SDK checks the key it downloads against Sepolia's KMSGeneration contract.
@@ -125,12 +145,9 @@ export async function userDecrypt(
     signer: user as never,
     transportKeyPair,
   });
-  const [value] = await fhevm.decryptValues({
-    encryptedValues: [handle],
-    contractAddress,
-    transportKeyPair,
-    signedPermit,
-  });
+  const [value] = await withRetry('decryption', () =>
+    fhevm.decryptValues({ encryptedValues: [handle], contractAddress, transportKeyPair, signedPermit }),
+  );
   if (value === undefined) throw new Error('decryption returned nothing');
   return value.value;
 }

@@ -2,7 +2,7 @@ import { network } from 'hardhat';
 
 import { deriveSecret, packLocation } from '../lib/credential.js';
 import { ask } from '../lib/prompt.js';
-import { createTestnetFhevm, deployedVault } from '../lib/testnet.js';
+import { createTestnetFhevm, deployedVault, withRetry } from '../lib/testnet.js';
 
 // Sends one withdrawal request. You type your REAL or DURESS phrase/PIN (hidden); nothing printed
 // or sent says which one it was. Usage: npx hardhat run scripts/request.ts --network bscTestnet
@@ -28,15 +28,17 @@ const secret = await deriveSecret(credential, chainId, vault.address);
 step('connecting to the Zama testnet relayer and checking its key on Sepolia...');
 const fhevm = await createTestnetFhevm(publicClient);
 step('encrypting amount, secret and location...');
-const enc = await fhevm.encryptValues({
-  values: [
-    { type: 'euint64', value: amount },
-    { type: 'euint256', value: secret },
-    { type: 'euint64', value: location },
-  ],
-  contractAddress: vault.address,
-  userAddress: owner.account.address,
-});
+const enc = await withRetry('encryption', () =>
+  fhevm.encryptValues({
+    values: [
+      { type: 'euint64', value: amount },
+      { type: 'euint256', value: secret },
+      { type: 'euint64', value: location },
+    ],
+    contractAddress: vault.address,
+    userAddress: owner.account.address,
+  }),
+);
 const [a, s, l] = enc.encryptedValues;
 step('sending the request transaction...');
 const hash = await vault.write.request([to, a, enc.inputProof, s, enc.inputProof, l, enc.inputProof]);
