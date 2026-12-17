@@ -1,6 +1,6 @@
 import { network } from 'hardhat';
 
-import { deriveSecret, generatePhrasePair, packNote, pinPairProblem } from '../lib/credential.js';
+import { deriveSecret, generatePhrasePair, packNote, pinPairProblem, pinProblem } from '../lib/credential.js';
 import { ask } from '../lib/prompt.js';
 import { createTestnetFhevm, deployedVault, FEES } from '../lib/testnet.js';
 
@@ -30,17 +30,22 @@ const encrypt = (values: { type: string; value: bigint }[]) =>
 if (!(await vault.read.isSetup())) {
   let real: string;
   if (process.env.BLUFF_CREDENTIAL === 'pin') {
-    for (;;) {
-      const r = await ask('Choose your REAL PIN (6 digits, hidden): ', true);
-      const d = await ask('Choose your DURESS PIN (6 digits, hidden): ', true);
-      const again = await ask('Type the REAL PIN again (hidden): ', true);
-      const problem = again === r ? pinPairProblem(r, d) : 'the real PIN did not match';
-      if (problem === undefined) {
-        real = r;
-        break;
+    // Each PIN is checked the moment it is typed, and each is confirmed, so a weak or matching
+    // pair is refused before anything else is asked. Nothing is sent until both pass.
+    const choose = async (label: string, check: (pin: string) => string | undefined) => {
+      for (;;) {
+        const pin = await ask(`Choose your ${label} PIN (6 digits, hidden): `, true);
+        const problem = check(pin);
+        if (problem !== undefined) {
+          console.log(`Not accepted: ${problem}. Try again.`);
+          continue;
+        }
+        if ((await ask(`Type the ${label} PIN again (hidden): `, true)) === pin) return pin;
+        console.log(`The two ${label} PINs did not match. Try again.`);
       }
-      console.log(`Try again: ${problem}.`);
-    }
+    };
+    real = await choose('REAL', pinProblem);
+    await choose('DURESS', (d) => pinPairProblem(real, d));
   } else {
     const pair = generatePhrasePair();
     real = pair.real;

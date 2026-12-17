@@ -159,6 +159,21 @@ export function Hand({ className = '' }: { className?: string }) {
               <div className="flex flex-col gap-1.5 px-[18px] pt-3.5 text-center">
                 <span className="text-[25px] font-extrabold tracking-[-.02em]">{card.title}</span>
                 <span className="text-sm leading-snug opacity-85">{card.body}</span>
+                {card.title === 'Encrypted' && (
+                  <span
+                    className="mt-1.5 flex items-center justify-center gap-2"
+                    aria-label="Built with Zama on BNB Chain"
+                  >
+                    {/* Official marks from the Zama and BNB Chain brand kits. */}
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src="/partners/zama-z-black.svg" alt="Zama" width={22} height={22} className="rounded-[5px]" />
+                    <span className="text-xs opacity-60" aria-hidden="true">
+                      ×
+                    </span>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src="/partners/bnb-chain-symbol-black.svg" alt="BNB Chain" width={22} height={22} />
+                  </span>
+                )}
               </div>
             </div>
           </div>
