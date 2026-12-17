@@ -160,12 +160,24 @@ function Row({ k, v, sub }: { k: string; v: React.ReactNode; sub?: string }) {
   );
 }
 
-function Coin() {
+/** Token icon: the official USDC mark; cUSDC adds Zama's Z badge, as wallets show wrapped tokens. */
+function Coin({ confidential = false, size = 36 }: { confidential?: boolean; size?: number }) {
+  const badge = Math.round(size * 0.42);
   return (
-    <span
-      className={`grid size-9 shrink-0 place-items-center rounded-full border ${line} bg-[#1c1f27] text-xs font-bold`}
-    >
-      $
+    <span className="relative inline-block shrink-0" style={{ width: size, height: size }}>
+      {/* Official marks: USDC (Circle brand kit), Z (Zama brand kit). */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src="/partners/usdc.svg" alt={confidential ? "cUSDC" : "USDC"} width={size} height={size} />
+      {confidential && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src="/partners/zama-z-black.svg"
+          alt=""
+          width={badge}
+          height={badge}
+          className="absolute -right-0.5 -bottom-0.5 rounded-[4px] ring-2 ring-void-2"
+        />
+      )}
     </span>
   );
 }
@@ -576,7 +588,7 @@ export function WalletApp() {
               className="w-full min-w-0 bg-transparent text-4xl font-semibold outline-none"
             />
             <Pill>
-              <Coin />
+              <Coin size={24} />
               <b>USDC</b>
             </Pill>
           </div>
@@ -595,7 +607,7 @@ export function WalletApp() {
           <div className="flex items-center justify-between gap-3">
             <span className="text-4xl font-semibold">{addAmount || "0"}</span>
             <Pill>
-              <Coin />
+              <Coin size={24} confidential />
               <b>cUSDC</b>
             </Pill>
           </div>
@@ -875,7 +887,7 @@ export function WalletApp() {
           <span className="font-mono text-[11px] text-dim">1 supported</span>
         </div>
         <div className={`flex items-center gap-3 border-t ${line} py-3`}>
-          <Coin />
+          <Coin confidential />
           <div className="flex flex-1 flex-col gap-1">
             <span className="font-semibold">cUSDC</span>
             <span className="flex items-center gap-1.5 text-xs text-dim">
