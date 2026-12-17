@@ -54,6 +54,7 @@ void describe('BluffVault guardian governance', async function () {
         6n * HOUR,
         7n * DAY,
         [],
+        '0x0000000000000000000000000000000000000000',
       ]);
     await deploy(g); // a valid list deploys
     for (const list of [g.slice(0, 2), [g[0], g[0], g[1]], [g[0], g[1], owner.account.address]]) {

@@ -11,6 +11,9 @@ export default buildModule('BluffVaultModule', (m) => {
   const holdSeasoned = m.getParameter<bigint>('holdSeasoned', 3_600n); // 1 h
   const seasoning = m.getParameter<bigint>('seasoning', 86_400n); // 1 day
   const contacts = m.getParameter<string[]>('contacts');
+  // Zama's Confidential Token Wrappers Registry on BSC testnet. The vault refuses to deploy unless
+  // it lists `token` as a valid wrapper, so a wrong address here fails loudly instead of silently.
+  const registry = m.getParameter<string>('registry', '0x84c5B9669b1BA109D31096c64AFEF1473Ac4Db43');
 
   const vault = m.contract('BluffVault', [
     token,
@@ -21,6 +24,7 @@ export default buildModule('BluffVaultModule', (m) => {
     holdSeasoned,
     seasoning,
     contacts,
+    registry,
   ]);
   return { vault };
 });

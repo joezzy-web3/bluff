@@ -51,6 +51,7 @@ export async function createFixture() {
       rescue.account.address,
       ...holds,
       contactList,
+      '0x0000000000000000000000000000000000000000',
     ]);
     const who = { contractAddress: vault.address, userAddress: owner.account.address };
     const v = await fhevm.helpers.encryptUint256({ value: REAL, ...who });

@@ -5,16 +5,23 @@ import {FHE, ebool, euint64, euint256, externalEuint64, externalEuint256} from "
 import {ZamaBscConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 
 /// @notice The two ERC-7984 calls the vault needs.
+/// @dev Zama's Confidential Token Wrappers Registry: the official list of ERC-7984 wrappers.
+interface IWrapperRegistry {
+    function isConfidentialTokenValid(address confidentialToken) external view returns (bool);
+}
+
 interface IConfidentialToken {
     function confidentialBalanceOf(address account) external view returns (euint64);
     function confidentialTransfer(address to, euint64 amount) external returns (euint64);
 }
 
-/// @title Bluff vault, v0.5
+/// @title Bluff vault, v0.6
 /// @notice A vault where the attacker can't tell you raised the alarm. The credential decides only
 /// whether the alarm is raised; it never changes the payout.
 /// v0.5: audit fixes on v0.4 (single-use secret inputs, no request-time bucket reservation,
 /// proposal expiry and binding, majority veto, address-based contacts, role separation).
+/// v0.6: token must be an official Zama wrapper (registry check), first request costs the same
+/// gas as any later one, and the owner can read the vault balance (shareBalance).
 contract BluffVault is ZamaBscConfig {
     // Bounds the owner chooses within. The hold is the alarm's window, so it has a floor.
     uint64 public constant MIN_HOLD_NEW = 24 hours;
@@ -32,6 +39,7 @@ contract BluffVault is ZamaBscConfig {
     uint64 public constant WINDOW_DAYS = 31; // release day plus the previous 30
 
     IConfidentialToken public immutable token;
+    address public immutable registry; // Zama wrapper registry the token was checked against (zero on a local dev chain)
     address public owner;
     address public recovery; // the only destination a guardian sweep can reach
     address[] private _guardians; // exactly 3
@@ -146,6 +154,7 @@ contract BluffVault is ZamaBscConfig {
     error ReplayedInput();
     error ProposalExpired();
     error ProposalKilled();
+    error UnregisteredToken();
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
@@ -165,11 +174,20 @@ contract BluffVault is ZamaBscConfig {
         uint64 holdNew_,
         uint64 holdSeasoned_,
         uint64 seasoning_,
-        address[] memory contacts_
+        address[] memory contacts_,
+        address registry_
     ) {
         if (token_ == address(0) || owner_ == address(0) || recovery_ == address(0)) revert BadConfig();
         if (guardians_.length != 3 || contacts_.length > MAX_CONTACTS) revert BadConfig();
         _checkHolds(holdNew_, holdSeasoned_, seasoning_);
+        // Only an official, unrevoked Zama wrapper can back a vault. A local dev chain has no
+        // registry, so zero is accepted there and nowhere else.
+        if (registry_ == address(0)) {
+            if (block.chainid != 31337) revert UnregisteredToken();
+        } else if (!IWrapperRegistry(registry_).isConfidentialTokenValid(token_)) {
+            revert UnregisteredToken();
+        }
+        registry = registry_;
         token = IConfidentialToken(token_);
         owner = owner_;
         recovery = recovery_;
@@ -248,6 +266,15 @@ contract BluffVault is ZamaBscConfig {
         FHE.allowThis(_pending);
         _firstLoc = FHE.asEuint64(0);
         FHE.allowThis(_firstLoc);
+        // Pre-write every slot a request writes, so the first request costs the same gas as any
+        // later one: a cheaper first request would mark it out on-chain.
+        _latestLoc = FHE.asEuint64(0);
+        FHE.allowThis(_latestLoc);
+        for (uint256 w = 0; w < NOTE_WORDS; w++) {
+            _noteView[w] = FHE.asEuint256(0);
+            FHE.allowThis(_noteView[w]);
+        }
+        requestCount = 1; // starts at 1 for the same reason; proposals compare it, never its value
         isSetup = true;
     }
 
@@ -262,6 +289,15 @@ contract BluffVault is ZamaBscConfig {
             FHE.allowThis(_note[i]);
         }
         noteSet = true;
+    }
+
+    /// @notice Lets the owner decrypt the vault's encrypted token balance. The token issues a new
+    /// handle whenever the balance changes, so the app calls this again when its grant is stale.
+    /// Grants the owner only; nobody else can read the balance.
+    function shareBalance() external onlyOwner {
+        euint64 balance = token.confidentialBalanceOf(address(this));
+        if (!FHE.isInitialized(balance)) return;
+        FHE.allow(balance, owner);
     }
 
     /// @notice Same operations on both paths: the credential only feeds the alarm and alert views.

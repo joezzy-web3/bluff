@@ -165,6 +165,7 @@ void describe('BluffVault audit fixes (v0.5)', async function () {
         rescue.account.address,
         ...HOLDS,
         contactList,
+        '0x0000000000000000000000000000000000000000',
       ]);
     for (const list of [[g[1]], [owner.account.address], [bob.account.address, bob.account.address]]) {
       await assert.rejects(deploy(list), /BadConfig/);
@@ -236,6 +237,7 @@ void describe('BluffVault audit fixes (v0.5)', async function () {
       rescue.account.address,
       ...HOLDS,
       [],
+      '0x0000000000000000000000000000000000000000',
     ]);
     await assert.rejects(vault.write.proposeAction([SWEEP], { account: guardian.account }), /NotSetup/);
     await assert.rejects(vault.write.proposeOwnerResetLatch(), /NotSetup/);
@@ -315,7 +317,15 @@ void describe('BluffVault audit fixes (v0.5)', async function () {
     const token = await viem.deployContract('MockConfidentialToken');
     const g = guardians.map((x) => x.account.address);
     const deploy = (recovery: `0x${string}`, contactList: `0x${string}`[] = []) =>
-      viem.deployContract('BluffVault', [token.address, owner.account.address, g, recovery, ...HOLDS, contactList]);
+      viem.deployContract('BluffVault', [
+        token.address,
+        owner.account.address,
+        g,
+        recovery,
+        ...HOLDS,
+        contactList,
+        '0x0000000000000000000000000000000000000000',
+      ]);
     for (const r of [owner.account.address, g[0], token.address]) await assert.rejects(deploy(r), /BadConfig/);
     await assert.rejects(deploy(contact.account.address, [contact.account.address]), /BadConfig/);
 
