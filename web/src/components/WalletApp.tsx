@@ -485,7 +485,7 @@ export function WalletApp() {
         >
           <ChevronLeft className="size-[18px]" aria-hidden="true" />
         </Link>
-        <Logo size={30} textClass="text-xl" />
+        <Logo size={32} wordmark={false} />
       </div>
       <Pill>
         {/* Official mark from the BNB Chain brand kit. */}
