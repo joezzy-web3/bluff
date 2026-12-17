@@ -368,3 +368,46 @@ body {
   .lens-glass { animation: none; opacity: 0; }
   .lens-dark, .lens-alarm { animation: none; opacity: 1; }
 }
+
+/* The "o" in "poker face." is an eye: it glances around, then blinks. */
+.poker-eye {
+  position: absolute;
+  left: 50%;
+  top: var(--eye-y, 55%);
+  width: 0.25em;
+  height: 0.25em;
+  translate: -50% -50%;
+  animation: poker-blink 5s ease-in-out infinite;
+}
+.poker-pupil {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 35% 35%, #ffe38a, var(--color-gold) 45%, #b8860b);
+  box-shadow: 0 0 0.12em rgb(240 185 11 / 0.7);
+  animation: poker-glance 5s ease-in-out infinite;
+}
+.poker-pupil::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 40%;
+  height: 40%;
+  translate: -50% -50%;
+  border-radius: 9999px;
+  background: var(--color-void);
+}
+@keyframes poker-blink {
+  0%, 44%, 50%, 90%, 94%, 100% { transform: scaleY(1); }
+  47%, 92% { transform: scaleY(0.08); }
+}
+@keyframes poker-glance {
+  0%, 12% { transform: translateX(0); }
+  18%, 32% { transform: translateX(-0.03em); }
+  38%, 60% { transform: translateX(0.03em); }
+  66%, 100% { transform: translateX(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .poker-eye, .poker-pupil { animation: none; }
+}
