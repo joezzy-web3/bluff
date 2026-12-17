@@ -116,7 +116,6 @@ flow in a couple of minutes.
 ## Credits
 
 - [Zama](https://www.zama.org) FHEVM and the confidential token standard.
-- Wallet layout inspired by Senza (MIT), a Zama hackathon wallet.
 - Built on Zama's FHEVM Hardhat template.
 
 ## License
