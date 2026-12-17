@@ -178,3 +178,53 @@ body {
 .hand:not(:hover):not([data-open="true"]) .card[data-active="true"] .card-face {
   transform: rotate(calc(-1 * var(--r))) translateY(-46px) scale(1.06);
 }
+
+/* Landing illustrations */
+.receipt {
+  /* torn paper edge at the bottom */
+  clip-path: polygon(
+    0 0, 100% 0, 100% calc(100% - 12px), 95% 100%, 90% calc(100% - 12px), 85% 100%, 80% calc(100% - 12px),
+    75% 100%, 70% calc(100% - 12px), 65% 100%, 60% calc(100% - 12px), 55% 100%, 50% calc(100% - 12px),
+    45% 100%, 40% calc(100% - 12px), 35% 100%, 30% calc(100% - 12px), 25% 100%, 20% calc(100% - 12px),
+    15% 100%, 10% calc(100% - 12px), 5% 100%, 0 calc(100% - 12px)
+  );
+  overflow: visible;
+}
+.lens {
+  animation: lens-pulse 3s ease-in-out infinite;
+}
+@keyframes lens-pulse {
+  50% {
+    box-shadow: 0 0 0 10px rgb(240 185 11 / 0.12), 0 16px 40px rgb(0 0 0 / 0.5);
+  }
+}
+.fill-limit {
+  animation: fill-limit 3.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+@keyframes fill-limit {
+  0% {
+    width: 0;
+  }
+  60%,
+  100% {
+    width: 70%;
+  }
+}
+.hold-clock {
+  animation: hold-clock 6s linear infinite;
+}
+@keyframes hold-clock {
+  from {
+    stroke-dashoffset: 69;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lens,
+  .fill-limit,
+  .hold-clock {
+    animation: none;
+  }
+}

@@ -1,11 +1,14 @@
 import Link from "next/link";
 
 import { Hand } from "@/components/Hand";
+import { Envelope, ForcedScene, PinPairScene, ProofReceipts, SosScene } from "@/components/Illustrations";
 import { Logo } from "@/components/Logo";
 
 const REPO = "https://github.com/joezzy-web3/bluff";
 const EVIDENCE = `${REPO}/blob/main/docs/testnet-evidence.md`;
 const VAULT = "0x8F7d542a0bA643f065078726DAee66b019640c49";
+
+const SCENES = [<PinPairScene key="1" />, <ForcedScene key="2" />, <SosScene key="3" />];
 
 const STEPS = [
   { n: "01", title: "Set two PINs", body: "A real one and a fake one. Typing either feels exactly the same." },
@@ -13,19 +16,7 @@ const STEPS = [
   { n: "03", title: "Your people get an SOS", body: "Your note and location reach the people you picked. Nobody else can read it." },
 ];
 
-const PROOF = [
-  { label: "GAS USED", real: "1,502,359", fake: "1,502,359" },
-  { label: "DATA SENT", real: "1,284 bytes", fake: "1,284 bytes" },
-  { label: "EVENTS", real: "52", fake: "52" },
-  { label: "GUARDIAN SEES", real: "no alarm", fake: "ALARM", alarm: true },
-];
 
-const ROWS = [
-  { what: "Which PIN you typed", who: "Nobody. The contract compares it encrypted." },
-  { what: "The alarm", who: "Your guardians and alert contacts" },
-  { what: "SOS note and location", who: "Your alert contacts, only after a fake PIN" },
-  { what: "Balance, amounts, limits", who: "You" },
-];
 
 function Hud({ children, className = "" }: { children: React.ReactNode; className?: string }) {
   return (
@@ -117,8 +108,9 @@ export default function Home() {
       <section id="how" className="px-6 py-28 lg:px-28">
         <SectionHead tag="HOW IT WORKS" title="Three moves." />
         <div className="mt-14 grid gap-5 md:grid-cols-3">
-          {STEPS.map((s) => (
+          {STEPS.map((s, i) => (
             <Hud key={s.n} className="flex flex-col gap-5 p-7">
+              <div className="grid h-[170px] place-items-center rounded-lg bg-void-2/80">{SCENES[i]}</div>
               <span className="text-gold">{s.n}/03</span>
               <span className="font-sans text-[28px] leading-tight font-semibold tracking-[-.03em]">{s.title}</span>
               <div className="border-t-2 border-dashed border-chalk/50" />
@@ -131,28 +123,11 @@ export default function Home() {
       {/* Proof */}
       <section id="proof" className="px-6 py-28 lg:px-28">
         <SectionHead tag="PROVEN ON BSC TESTNET" title="Real PIN. Fake PIN. Same footprint." />
-        <Hud className="mt-14 overflow-x-auto">
-          <table className="w-full min-w-[560px] text-left">
-            <thead>
-              <tr className="border-b-2 border-dashed border-chalk/50 text-dim">
-                <th className="px-6 py-4 font-normal">READOUT</th>
-                <th className="px-6 py-4 font-normal">REAL PIN</th>
-                <th className="px-6 py-4 font-normal">FAKE PIN</th>
-              </tr>
-            </thead>
-            <tbody>
-              {PROOF.map((p) => (
-                <tr key={p.label} className="border-b border-chalk/15 last:border-0">
-                  <td className="px-6 py-5 text-dim">{p.label}</td>
-                  <td className="px-6 py-5 font-sans text-2xl font-medium">{p.real}</td>
-                  <td className={`px-6 py-5 font-sans text-2xl font-medium ${p.alarm ? "text-alarm" : ""}`}>{p.fake}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </Hud>
-        <p className="mt-5 font-mono text-sm text-dim">
-          Only the guardian row differs, and only guardians can read it.{" "}
+        <div className="mt-16 pb-8">
+          <ProofReceipts />
+        </div>
+        <p className="mt-10 text-center font-mono text-sm text-dim">
+          Same gas, same data, same events. Only guardians can see the alarm.{" "}
           <a className="text-gold underline-offset-4 hover:underline" href={EVIDENCE}>See the transactions →</a>
         </p>
       </section>
@@ -161,13 +136,10 @@ export default function Home() {
       <section id="encrypted" className="px-6 py-28 lg:px-28">
         <SectionHead tag="WHAT STAYS ENCRYPTED" title="Who can read what." />
         <div className="mt-14 grid gap-5 md:grid-cols-2">
-          {ROWS.map((r) => (
-            <Hud key={r.what} className="flex flex-col gap-3 p-6">
-              <span className="text-gold">ENCRYPTED</span>
-              <span className="font-sans text-2xl font-semibold tracking-[-.03em]">{r.what}</span>
-              <span className="text-dim">READABLE BY: {r.who}</span>
-            </Hud>
-          ))}
+          <Envelope title="Which PIN you typed" holders={["nobody"]} note="The contract checks it without ever decrypting." />
+          <Envelope title="The alarm" holders={["guardians", "contact"]} />
+          <Envelope title="SOS note and location" holders={["contact"]} note="Opened only after a fake PIN." />
+          <Envelope title="Balance, amounts, limits" holders={["you"]} />
         </div>
       </section>
 
