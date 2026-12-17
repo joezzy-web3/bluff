@@ -1,4 +1,4 @@
-import { Bell, Check, MapPin, Shield, User, X } from "lucide-react";
+import { Bell, Check, Shield, User, X } from "lucide-react";
 
 // Small scenes for the landing sections. Pure SVG and CSS, so they stay sharp and load instantly.
 
@@ -27,7 +27,7 @@ function MiniPad({ label, dot }: { label: string; dot?: boolean }) {
 
 export function PinPairScene() {
   return (
-    <div className="flex items-center justify-center gap-4" aria-hidden="true">
+    <div className="flex items-center justify-center gap-3 sm:gap-4" aria-hidden="true">
       <MiniPad label="REAL" />
       <span className="pb-6 font-sans text-3xl text-dim">=</span>
       <MiniPad label="FAKE" dot />
@@ -78,13 +78,51 @@ export function ForcedScene() {
 
 export function SosScene() {
   return (
-    <div className="flex items-center justify-center gap-5" aria-hidden="true">
-      <div className="relative grid size-[92px] place-items-center">
-        <span className="absolute inset-3 animate-ping rounded-full border-2 border-alarm/50" />
-        <span className="absolute inset-0 rounded-full border border-alarm/20" />
-        <MapPin className="relative size-9 text-alarm" />
-      </div>
-      <div className="sos-in flex w-[160px] flex-col gap-1.5 rounded-2xl border border-white/20 bg-white/[.07] p-3 shadow-[inset_0_1px_0_rgba(255,255,255,.2)] backdrop-blur-md">
+    <div className="flex items-center justify-center gap-3 sm:gap-4" aria-hidden="true">
+      <svg viewBox="0 0 120 120" className="size-[96px] shrink-0 overflow-hidden rounded-2xl sm:size-[116px] border border-white/15" aria-hidden="true">
+        <defs>
+          <radialGradient id="sos-glow" cx="50%" cy="50%" r="50%">
+            <stop offset="0" stopColor="#e5483c" stopOpacity=".35" />
+            <stop offset="1" stopColor="#e5483c" stopOpacity="0" />
+          </radialGradient>
+          <linearGradient id="sos-pin" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#ff7a6e" />
+            <stop offset="1" stopColor="#c7352a" />
+          </linearGradient>
+        </defs>
+        <rect width="120" height="120" fill="#0d1018" />
+        {/* city blocks */}
+        <g fill="#161b26">
+          <rect x="4" y="4" width="34" height="26" rx="3" />
+          <rect x="48" y="2" width="30" height="30" rx="3" />
+          <rect x="88" y="6" width="30" height="22" rx="3" />
+          <rect x="2" y="44" width="28" height="34" rx="3" />
+          <rect x="84" y="40" width="34" height="30" rx="3" />
+          <rect x="6" y="90" width="40" height="28" rx="3" />
+          <rect x="58" y="86" width="22" height="32" rx="3" />
+          <rect x="90" y="82" width="28" height="36" rx="3" />
+        </g>
+        <rect x="38" y="44" width="30" height="24" rx="3" fill="#123a2d" opacity=".8" />
+        {/* streets */}
+        <g stroke="#232a38" strokeWidth="3" fill="none" strokeLinecap="round">
+          <path d="M43 0 V120 M82 0 L86 120 M0 37 H120 M0 82 L120 76" />
+        </g>
+        {/* main roads */}
+        <g stroke="#f0b90b" strokeOpacity=".45" strokeWidth="5" fill="none" strokeLinecap="round">
+          <path d="M-5 108 C30 96 40 70 64 62 S104 46 126 20" />
+        </g>
+        {/* the route to the pin */}
+        <path className="sos-route" d="M8 116 L43 100 L43 82 L64 70" stroke="#2dd4bf" strokeWidth="2" strokeDasharray="3 4" fill="none" strokeLinecap="round" />
+        <circle cx="64" cy="70" r="26" fill="url(#sos-glow)" />
+        <ellipse className="sos-ring" cx="64" cy="70" rx="12" ry="5" fill="none" stroke="#e5483c" strokeWidth="1.5" />
+        <ellipse cx="64" cy="70" rx="5" ry="2" fill="#000" opacity=".5" />
+        <g className="sos-drop">
+          <path d="M64 70 C64 70 52 56 52 47 A12 12 0 0 1 76 47 C76 56 64 70 64 70 Z" fill="url(#sos-pin)" stroke="#05070d" strokeOpacity=".4" />
+          <circle cx="64" cy="47" r="4.5" fill="#f2efe8" />
+          <ellipse cx="59" cy="42" rx="3" ry="1.6" fill="#fff" opacity=".35" transform="rotate(-30 59 42)" />
+        </g>
+      </svg>
+      <div className="sos-in flex w-[138px] flex-col gap-1.5 rounded-2xl sm:w-[150px] border border-white/20 bg-white/[.07] p-3 shadow-[inset_0_1px_0_rgba(255,255,255,.2)] backdrop-blur-md">
         <span className="flex items-center gap-1.5 font-mono text-[10px] tracking-[.06em] text-alarm">
           <Bell className="size-3" /> SOS
         </span>
