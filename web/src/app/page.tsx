@@ -182,14 +182,7 @@ export default function Home() {
           <h2 className="text-6xl leading-[1.12] font-semibold tracking-[-.055em] sm:text-[112px]">
             Keep your
             <br />
-            <span className="striped">p</span>
-            <span className="relative inline-block">
-              <span className="striped">o</span>
-              <span className="poker-eye" aria-hidden="true">
-                <span className="poker-pupil" />
-              </span>
-            </span>
-            <span className="striped">ker face.</span>
+            <span className="striped">poker face.</span>
           </h2>
           <Link
             className="bg-gold px-10 py-[18px] font-mono text-base font-bold tracking-[.04em] text-void hover:brightness-110"
