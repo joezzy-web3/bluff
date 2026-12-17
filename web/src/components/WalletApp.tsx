@@ -1,6 +1,7 @@
 "use client";
 
 import { ArrowDown, ArrowUpRight, Check, ChevronLeft, Delete, Eye, EyeOff, ListFilter, Plus } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { formatUnits, isAddress, parseUnits, type PublicClient } from "viem";
@@ -14,12 +15,13 @@ import {
   useWalletClient,
 } from "wagmi";
 
+import { Logo } from "@/components/Logo";
 import { currentLocation, deriveSecret, PIN_DIGITS } from "@/lib/credential";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
 import { ACL, ACL_ABI, CHAIN, DECIMALS, ERC20_ABI, FEES, REGISTRY_ABI, TOKEN_ABI, VAULT, VAULT_ABI } from "@/lib/vault";
 
-// Camouflage: this screen is what an attacker watches over your shoulder. It looks like an
-// ordinary wallet, never mentions a second PIN, and behaves identically for every PIN typed.
+// This screen is what an attacker watches over your shoulder. It looks like an ordinary wallet,
+// never mentions a second PIN, and behaves identically for every PIN typed.
 // Layout patterns (balance reveal, action row, add-funds panel, review step) follow Senza (MIT).
 
 type Screen = "home" | "add" | "amount" | "review" | "pin" | "sending" | "sent" | "activity";
@@ -475,32 +477,53 @@ export function WalletApp() {
 
   const homeHeader = (
     <div className="flex items-center justify-between gap-2">
-      {address ? (
-        <Pill onClick={() => disconnect()} title="Disconnect">
-          <span className="size-5 rounded-full bg-gradient-to-br from-[#3a3f4b] to-[#1c1f27]" />
-          <span className="font-mono">{short(address)}</span>
-        </Pill>
-      ) : (
-        <span className="text-xl font-semibold tracking-[-.02em]">Wallet</span>
-      )}
+      <div className="flex items-center gap-2.5">
+        <Link
+          href="/"
+          aria-label="Back to the Bluff site"
+          className={`grid size-9 place-items-center rounded-full border ${line} hover:border-chalk/40`}
+        >
+          <ChevronLeft className="size-[18px]" aria-hidden="true" />
+        </Link>
+        <Logo size={30} textClass="text-xl" />
+      </div>
       <Pill>
-        <span className="size-1.5 rounded-full bg-teal" />
-        <span className="font-mono text-[11px]">BNB testnet</span>
+        {/* Official mark from the BNB Chain brand kit. */}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src="/partners/bnb-chain-symbol-yellow.svg" alt="" width={16} height={16} />
+        <span className="font-mono text-[11px]">BNB Testnet</span>
       </Pill>
     </div>
   );
 
+  const accountChip = address && (
+    <Pill onClick={() => disconnect()} title="Disconnect">
+      <span className="size-5 rounded-full bg-gradient-to-br from-[#3a3f4b] to-[#1c1f27]" />
+      <span className="font-mono">{short(address)}</span>
+      <span className="text-dim">· Disconnect</span>
+    </Pill>
+  );
+
   /* ---- Gates ---- */
-  const gate = (body: React.ReactNode) => (
+  const gate = (body: React.ReactNode, title = "Your wallet, with a poker face.") => (
     <Frame header={homeHeader}>
-      <div className="flex flex-1 flex-col justify-end gap-3">{body}</div>
+      <div className="flex flex-1 flex-col items-center justify-center gap-5 text-center">
+        <span className="relative grid size-36 place-items-center">
+          <span className="absolute inset-0 rounded-full bg-gold/10 blur-2xl" aria-hidden="true" />
+          <Logo size={112} wordmark={false} className="relative" />
+        </span>
+        <h1 className="max-w-[16ch] text-[28px] leading-tight font-semibold tracking-[-.03em]">{title}</h1>
+        <p className="max-w-[30ch] text-sm leading-relaxed text-dim">
+          Encrypted balance, held transfers, and a silent SOS only your people can read.
+        </p>
+      </div>
+      <div className="flex flex-col gap-3">{body}</div>
     </Frame>
   );
   if (!isConnected) {
     const list = connectors.length > 1 ? connectors.filter((c) => c.id !== "injected") : connectors;
     return gate(
       <>
-        <p className="pb-4 text-dim">Connect your wallet to continue.</p>
         {list.length === 0 ? (
           <p className="font-mono text-sm text-dim">No browser wallet found. Install MetaMask to continue.</p>
         ) : (
@@ -516,22 +539,25 @@ export function WalletApp() {
   if (chainId !== CHAIN.id)
     return gate(
       <>
-        <p className="pb-4 text-dim">Switch to BNB Smart Chain testnet.</p>
-        <Button onClick={() => switchChain({ chainId: CHAIN.id })}>Switch network</Button>
+        <Button onClick={() => switchChain({ chainId: CHAIN.id })}>Switch to BNB Testnet</Button>
       </>,
+      "One switch first.",
     );
-  if (vault.loading) return gate(<p className="font-mono text-sm text-dim">Loading…</p>);
+  if (vault.loading) return gate(<p className="text-center font-mono text-sm text-dim">Loading…</p>, "Opening your wallet…");
   if (!isOwner)
     return gate(
       <>
-        <p className="text-dim">This wallet doesn&apos;t own this vault.</p>
-        {vault.owner && <p className="pb-4 font-mono text-sm text-dim">Owner: {short(vault.owner)}</p>}
+        {vault.owner && (
+          <p className="text-center font-mono text-xs text-dim">This vault belongs to {short(vault.owner)}</p>
+        )}
         <Button ghost onClick={() => disconnect()}>
-          Disconnect
+          Use another wallet
         </Button>
       </>,
+      "Wrong wallet connected.",
     );
-  if (!vault.ready) return gate(<p className="text-dim">This wallet isn&apos;t set up yet.</p>);
+  if (!vault.ready)
+    return gate(<p className="text-center font-mono text-sm text-dim">Setup isn&apos;t finished yet.</p>, "Almost ready.");
 
   const pendingLeft = vault.releaseAt === undefined ? 0 : vault.releaseAt - Math.floor(now / 1000);
 
@@ -794,8 +820,11 @@ export function WalletApp() {
   ];
   return (
     <Frame header={homeHeader}>
-      <div className="flex flex-col gap-2 pt-3">
-        <span className="text-sm text-dim">Balance</span>
+      <div className="flex flex-col gap-2 pt-1">
+        <div className="flex items-center justify-between pb-2">
+          <span className="text-sm text-dim">Balance</span>
+          {accountChip}
+        </div>
         <div className="flex items-center gap-3.5">
           <span
             className={`text-[44px] leading-none font-semibold ${
