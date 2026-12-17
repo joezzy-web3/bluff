@@ -1,6 +1,20 @@
 "use client";
 
-import { ArrowDown, ArrowUpRight, Check, ChevronLeft, Delete, Eye, EyeOff, ListFilter, Plus } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUpRight,
+  Check,
+  ChevronLeft,
+  Copy,
+  Delete,
+  Eye,
+  EyeOff,
+  History,
+  House,
+  ListFilter,
+  Plus,
+  Settings,
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -25,7 +39,7 @@ import { ACL, ACL_ABI, CHAIN, DECIMALS, ERC20_ABI, FEES, REGISTRY_ABI, TOKEN_ABI
 // never mentions a second PIN, and behaves identically for every PIN typed.
 // Layout patterns (balance reveal, action row, add-funds panel, review step) follow Senza (MIT).
 
-type Screen = "home" | "add" | "amount" | "review" | "pin" | "sending" | "sent" | "activity";
+type Screen = "home" | "add" | "amount" | "review" | "pin" | "sending" | "sent" | "activity" | "settings";
 
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const EXPLORER = "https://testnet.bscscan.com";
@@ -81,14 +95,60 @@ const holdText = (s: number) => (s % 3600 === 0 ? `${s / 3600} h` : `${Math.roun
 
 /* ---------- Building blocks ---------- */
 
-function Frame({ header, children }: { header: React.ReactNode; children: React.ReactNode }) {
+function Frame({
+  header,
+  children,
+  nav,
+}: {
+  header: React.ReactNode;
+  children: React.ReactNode;
+  nav?: React.ReactNode;
+}) {
   return (
     <main className="grid min-h-dvh place-items-center bg-void px-3 py-6">
-      <div className="flex min-h-[780px] w-full max-w-[400px] flex-col gap-6 rounded-[34px] border-[1.5px] border-chalk/15 bg-void-2 p-5 shadow-[0_40px_80px_rgba(0,0,0,.5)]">
-        {header}
-        {children}
+      <div className="flex min-h-[780px] w-full max-w-[400px] flex-col overflow-hidden rounded-[34px] border-[1.5px] border-chalk/15 bg-void-2 shadow-[0_40px_80px_rgba(0,0,0,.5)]">
+        <div className="flex flex-1 flex-col gap-6 p-5">
+          {header}
+          {children}
+        </div>
+        {nav}
       </div>
     </main>
+  );
+}
+
+type Tab = "home" | "amount" | "activity" | "settings";
+
+function BottomNav({ active, onGo, sendDisabled }: { active: Tab; onGo: (t: Tab) => void; sendDisabled: boolean }) {
+  const items: [Tab, string, React.ReactNode][] = [
+    ["home", "Home", <House key="h" className="size-[22px]" aria-hidden="true" />],
+    ["amount", "Send", <ArrowUpRight key="s" className="size-[22px]" aria-hidden="true" />],
+    ["activity", "Activity", <History key="a" className="size-[22px]" aria-hidden="true" />],
+    ["settings", "Settings", <Settings key="g" className="size-[22px]" aria-hidden="true" />],
+  ];
+  return (
+    <nav className={`grid grid-cols-4 border-t ${line} bg-void/60 px-2 pt-2.5 pb-3`} aria-label="Main">
+      {items.map(([id, label, icon]) => {
+        const on = active === id;
+        const disabled = id === "amount" && sendDisabled;
+        return (
+          <button
+            key={id}
+            type="button"
+            onClick={() => onGo(id)}
+            disabled={disabled}
+            aria-current={on ? "page" : undefined}
+            title={disabled ? "One transfer at a time" : undefined}
+            className={`flex flex-col items-center gap-1 rounded-xl py-1.5 text-[11px] transition disabled:opacity-30 ${
+              on ? "text-chalk" : "text-dim hover:text-chalk"
+            }`}
+          >
+            {icon}
+            <span className={on ? "font-semibold" : ""}>{label}</span>
+          </button>
+        );
+      })}
+    </nav>
   );
 }
 
@@ -259,6 +319,7 @@ export function WalletApp() {
   const [verified, setVerified] = useState<boolean>();
   const [addAmount, setAddAmount] = useState("100");
   const [arrives, setArrives] = useState<{ hold: number; known: boolean }>();
+  const [holds, setHolds] = useState<{ holdNew: number; holdSeasoned: number; seasoning: number }>();
 
   const isOwner = address !== undefined && vault.owner?.toLowerCase() === address.toLowerCase();
   const pc = publicClient as PublicClient | undefined;
@@ -280,6 +341,16 @@ export function WalletApp() {
       .then(setVerified)
       .catch(() => setVerified(undefined));
   }, [pc, vault.token, vault.registry]);
+
+  // Settings shows the vault's hold rules, read once from the contract.
+  useEffect(() => {
+    if (screen !== "settings" || holds || !pc) return;
+    const read = (functionName: "holdNew" | "holdSeasoned" | "seasoning") =>
+      pc.readContract({ address: VAULT, abi: VAULT_ABI, functionName }) as Promise<bigint>;
+    Promise.all([read("holdNew"), read("holdSeasoned"), read("seasoning")])
+      .then(([n, k, sz]) => setHolds({ holdNew: Number(n), holdSeasoned: Number(k), seasoning: Number(sz) }))
+      .catch(() => undefined);
+  }, [screen, holds, pc]);
 
   const amountOk = /^\d+(\.\d{1,6})?$/u.test(amount) && Number(amount) > 0;
   const toOk = isAddress(to) && to.toLowerCase() !== VAULT.toLowerCase();
@@ -574,6 +645,10 @@ export function WalletApp() {
 
   const pendingLeft = vault.releaseAt === undefined ? 0 : vault.releaseAt - Math.floor(now / 1000);
 
+  const nav = (active: Tab) => (
+    <BottomNav active={active} onGo={(t) => setScreen(t)} sendDisabled={vault.hasPending} />
+  );
+
   /* ---- Screens ---- */
   if (screen === "add") {
     return (
@@ -804,9 +879,65 @@ export function WalletApp() {
     </div>
   );
 
+  if (screen === "settings") {
+    return (
+      <Frame header={<SubHeader title="Settings" />} nav={nav("settings")}>
+        <div className="flex flex-col">
+          <span className="pb-1 font-mono text-[11px] tracking-[.08em] text-dim">ACCOUNT</span>
+          <Row
+            k="Signed in"
+            v={
+              <span className="flex items-center gap-2">
+                {address && <AddressAvatar address={address} />}
+                <span className="font-mono">{address ? short(address) : ""}</span>
+              </span>
+            }
+          />
+          <Row k="Network" v="BNB Smart Chain testnet" />
+        </div>
+        <div className="flex flex-col">
+          <span className="pb-1 font-mono text-[11px] tracking-[.08em] text-dim">WALLET</span>
+          <Row
+            k="Vault"
+            v={
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(VAULT).then(() => toast.success("Address copied"));
+                }}
+                className="flex items-center gap-1.5 font-mono hover:text-chalk/80"
+              >
+                {short(VAULT)} <Copy className="size-3.5" aria-hidden="true" />
+              </button>
+            }
+          />
+          <Row
+            k="New addresses wait"
+            v={holds ? holdText(holds.holdNew) : "…"}
+            sub={holds ? `known after ${holdText(holds.seasoning)}` : undefined}
+          />
+          <Row k="Known addresses wait" v={holds ? holdText(holds.holdSeasoned) : "…"} />
+          <Row
+            k="Explorer"
+            v={
+              <a className="hover:underline" href={`${EXPLORER}/address/${VAULT}`} target="_blank" rel="noreferrer">
+                BscScan →
+              </a>
+            }
+          />
+        </div>
+        <div className="mt-auto">
+          <Button ghost onClick={() => disconnect()}>
+            Disconnect
+          </Button>
+        </div>
+      </Frame>
+    );
+  }
+
   if (screen === "activity") {
     return (
-      <Frame header={<SubHeader title="Activity" onBack={() => setScreen("home")} />}>
+      <Frame header={<SubHeader title="Activity" />} nav={nav("activity")}>
         {pendingCard || <p className="text-sm text-dim">No pending transfer.</p>}
         <a
           className={`rounded-2xl border ${line} p-4 text-sm hover:border-chalk/40`}
@@ -832,7 +963,7 @@ export function WalletApp() {
     ["Activity", <ListFilter key="l" className="size-[22px]" aria-hidden="true" />, () => setScreen("activity"), false],
   ];
   return (
-    <Frame header={homeHeader}>
+    <Frame header={homeHeader} nav={nav("home")}>
       <div className="flex flex-col gap-2 pt-1">
         <div className="flex items-center justify-between pb-2">
           <span className="text-sm text-dim">Balance</span>
