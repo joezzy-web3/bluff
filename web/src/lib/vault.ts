@@ -64,3 +64,7 @@ export const ERC20_ABI = parseAbi([
   "function approve(address spender, uint256 amount) returns (bool)",
 ]);
 export const REGISTRY_ABI = parseAbi(["function isConfidentialTokenValid(address) view returns (bool)"]);
+
+/** Zama's ACL on BSC testnet: who may decrypt which handle. */
+export const ACL = "0x9Adac873Ae2f737AF011f0778305Cff0B220ac36" as const;
+export const ACL_ABI = parseAbi(["function persistAllowed(bytes32 handle, address account) view returns (bool)"]);

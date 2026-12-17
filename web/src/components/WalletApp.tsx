@@ -16,7 +16,7 @@ import {
 
 import { currentLocation, deriveSecret, PIN_DIGITS } from "@/lib/credential";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
-import { CHAIN, DECIMALS, ERC20_ABI, FEES, REGISTRY_ABI, TOKEN_ABI, VAULT, VAULT_ABI } from "@/lib/vault";
+import { ACL, ACL_ABI, CHAIN, DECIMALS, ERC20_ABI, FEES, REGISTRY_ABI, TOKEN_ABI, VAULT, VAULT_ABI } from "@/lib/vault";
 
 // Camouflage: this screen is what an attacker watches over your shoulder. It looks like an
 // ordinary wallet, never mentions a second PIN, and behaves identically for every PIN typed.
@@ -295,12 +295,16 @@ export function WalletApp() {
         return;
       }
       const fhevm = await getFhevm(pc);
-      const decrypt = async () =>
-        BigInt((await userDecrypt(fhevm, [handle], vault.token!, walletClient as never))[0] as bigint);
-      try {
-        setBalance(await decrypt());
-      } catch {
-        // The balance changed since the last grant: ask the vault to share the new handle once.
+      // Ask the vault to share the balance only if the owner has no grant on this exact handle yet.
+      const allowed = await pc.readContract({
+        address: ACL,
+        abi: ACL_ABI,
+        functionName: "persistAllowed",
+        args: [handle, address!],
+      });
+      let waitMs = 15_000;
+      if (!allowed) {
+        setProgress("Allow in your wallet");
         const hash = await walletClient.writeContract({
           address: VAULT,
           abi: VAULT_ABI,
@@ -309,12 +313,17 @@ export function WalletApp() {
           ...FEES,
         });
         await pc.waitForTransactionReceipt({ hash });
-        setBalance(await decrypt());
+        waitMs = 90_000; // a fresh grant takes a moment to reach Zama's gateway
       }
+      setProgress("Decrypting");
+      const [value] = await userDecrypt(fhevm, [handle], vault.token, walletClient as never, { waitMs });
+      setBalance(BigInt(value as bigint));
     } catch (e) {
+      console.error("[reveal]", e);
       toast.error(errorText(e, "Couldn't reveal the balance"));
     } finally {
       setBusy(false);
+      setProgress("");
     }
   };
 
@@ -801,7 +810,7 @@ export function WalletApp() {
             ) : (
               <EyeOff className="size-[15px]" aria-hidden="true" />
             )}
-            {busy ? "…" : balance === undefined ? "Reveal" : "Hide"}
+            {busy ? `${progress || "…"}` : balance === undefined ? "Reveal" : "Hide"}
           </Pill>
         </div>
         <span className="font-mono text-xs text-dim">

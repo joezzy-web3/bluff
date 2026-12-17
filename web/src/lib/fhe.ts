@@ -40,32 +40,57 @@ export function getFhevm(publicClient: PublicClient): Promise<Fhevm> {
 
 type Signer = { account: { address: `0x${string}` }; signTypedData: (data: never) => Promise<`0x${string}`> };
 
-/**
- * Decrypts handles the signer has an ACL grant for. The wallet signs a one-day permit (no gas);
- * the relayer re-encrypts each value to a key that only lives in this browser tab.
- */
-export async function userDecrypt(fhevm: Fhevm, handles: `0x${string}`[], contractAddress: `0x${string}`, signer: Signer) {
+type Permit = { transportKeyPair: unknown; signedPermit: unknown; expires: number };
+const permits = new Map<string, Permit>();
+
+/** One signature per wallet and contract for the whole tab session (the permit lasts a day). */
+async function permitFor(fhevm: Fhevm, contractAddress: `0x${string}`, signer: Signer): Promise<Permit> {
+  const key = `${signer.account.address.toLowerCase()}:${contractAddress.toLowerCase()}`;
+  const cached = permits.get(key);
+  if (cached && cached.expires > Date.now() + 60_000) return cached;
   const transportKeyPair = await fhevm.generateTransportKeyPair();
+  const start = Math.floor(Date.now() / 1000) - 60;
+  const durationSeconds = 24 * 3600;
   const signedPermit = await fhevm.signLegacyDecryptionPermit({
     contractAddresses: [contractAddress],
-    startTimestamp: Math.floor(Date.now() / 1000) - 60,
-    durationSeconds: 24 * 3600,
+    startTimestamp: start,
+    durationSeconds,
     signerAddress: signer.account.address,
     signer: signer as never,
     transportKeyPair,
   });
+  const permit = { transportKeyPair, signedPermit, expires: (start + durationSeconds) * 1000 };
+  permits.set(key, permit);
+  return permit;
+}
+
+/**
+ * Decrypts handles the signer has an ACL grant for. The wallet signs a gas-free permit once per
+ * session; the relayer re-encrypts each value to a key that only lives in this browser tab.
+ * A fresh grant takes a little while to reach Zama's gateway, so this retries patiently.
+ */
+export async function userDecrypt(
+  fhevm: Fhevm,
+  handles: `0x${string}`[],
+  contractAddress: `0x${string}`,
+  signer: Signer,
+  { waitMs = 15_000 }: { waitMs?: number } = {},
+) {
+  const { transportKeyPair, signedPermit } = await permitFor(fhevm, contractAddress, signer);
+  const deadline = Date.now() + waitMs;
   for (let attempt = 1; ; attempt++) {
     try {
       const values = await fhevm.decryptValues({
         encryptedValues: handles as never,
         contractAddress,
-        transportKeyPair,
-        signedPermit,
+        transportKeyPair: transportKeyPair as never,
+        signedPermit: signedPermit as never,
       });
       return values.map((v) => v.value as unknown);
     } catch (e) {
-      if (attempt >= 3) throw e;
-      await new Promise((r) => setTimeout(r, 3000 * attempt));
+      console.error(`[decrypt] attempt ${attempt} failed`, e);
+      if (Date.now() >= deadline) throw e;
+      await new Promise((r) => setTimeout(r, Math.min(3000 * attempt, 10_000)));
     }
   }
 }
