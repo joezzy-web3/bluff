@@ -1,7 +1,8 @@
 import Link from "next/link";
 
 import { Hand } from "@/components/Hand";
-import { Envelope, ForcedScene, PinPairScene, ProofReceipts, SosScene } from "@/components/Illustrations";
+import { SealedGrid } from "@/components/SealedGrid";
+import { ForcedScene, PinPairScene, ProofReceipts, SosScene } from "@/components/Illustrations";
 import { Logo } from "@/components/Logo";
 
 const REPO = "https://github.com/joezzy-web3/bluff";
@@ -12,15 +13,23 @@ const SCENES = [<PinPairScene key="1" />, <ForcedScene key="2" />, <SosScene key
 
 const STEPS = [
   { n: "01", title: "Set two PINs", body: "A real one and a fake one. Typing either feels exactly the same." },
-  { n: "02", title: "Forced to send? Use the fake one.", body: "The money goes, but only up to your daily limit, and new addresses wait a day." },
-  { n: "03", title: "Your people get an SOS", body: "Your note and location reach the people you picked. Nobody else can read it." },
+  {
+    n: "02",
+    title: "Forced to send? Use the fake one.",
+    body: "The money goes, but only up to your daily limit, and new addresses wait a day.",
+  },
+  {
+    n: "03",
+    title: "Your people get an SOS",
+    body: "Your note and location reach the people you picked. Nobody else can read it.",
+  },
 ];
-
-
 
 function Hud({ children, className = "" }: { children: React.ReactNode; className?: string }) {
   return (
-    <div className={`rounded-xl border-[1.5px] border-chalk/80 bg-void font-mono text-[13px] tracking-[.04em] ${className}`}>
+    <div
+      className={`rounded-xl border-[1.5px] border-chalk/80 bg-void font-mono text-[13px] tracking-[.04em] ${className}`}
+    >
       {children}
     </div>
   );
@@ -60,12 +69,22 @@ export default function Home() {
         <nav className="relative z-20 flex items-center justify-between gap-6 py-8">
           <Logo />
           <div className="hidden gap-11 font-mono text-[15px] md:flex">
-            <a className="hover:text-gold" href="#how">How it works</a>
-            <a className="hover:text-gold" href="#proof">Proof</a>
-            <a className="hover:text-gold" href="#encrypted">Encryption</a>
-            <a className="hover:text-gold" href={REPO}>GitHub</a>
+            <a className="hover:text-gold" href="#how">
+              How it works
+            </a>
+            <a className="hover:text-gold" href="#proof">
+              Proof
+            </a>
+            <a className="hover:text-gold" href="#encrypted">
+              Encryption
+            </a>
+            <a className="hover:text-gold" href={REPO}>
+              GitHub
+            </a>
           </div>
-          <Link className="font-mono text-[15px] hover:text-gold" href="/app">Open app →</Link>
+          <Link className="font-mono text-[15px] hover:text-gold" href="/app">
+            Open app →
+          </Link>
         </nav>
 
         <div className="relative z-10 flex max-w-[640px] flex-col gap-6 pt-8">
@@ -76,7 +95,9 @@ export default function Home() {
           </h1>
           <div className="flex max-w-[560px] flex-col gap-2 font-mono text-base leading-relaxed">
             <p className="font-bold">Forced to send your crypto?</p>
-            <p className="text-dim">Type your fake PIN. The transfer looks normal. Your trusted people get a silent SOS.</p>
+            <p className="text-dim">
+              Type your fake PIN. The transfer looks normal. Your trusted people get a silent SOS.
+            </p>
           </div>
           <Link
             className="self-start bg-gold px-10 py-[18px] font-mono text-base font-bold tracking-[.04em] text-void hover:brightness-110"
@@ -107,16 +128,28 @@ export default function Home() {
       {/* How it works */}
       <section id="how" className="px-6 py-28 lg:px-28">
         <SectionHead tag="HOW IT WORKS" title="Three moves." />
-        <div className="mt-14 grid gap-5 md:grid-cols-3">
-          {STEPS.map((s, i) => (
-            <Hud key={s.n} className="flex flex-col gap-5 p-7">
-              <div className="grid h-[170px] place-items-center rounded-lg bg-void-2/80">{SCENES[i]}</div>
-              <span className="text-gold">{s.n}/03</span>
-              <span className="font-sans text-[28px] leading-tight font-semibold tracking-[-.03em]">{s.title}</span>
-              <div className="border-t-2 border-dashed border-chalk/50" />
-              <p className="leading-relaxed text-dim">{s.body}</p>
-            </Hud>
-          ))}
+        <div className="relative mt-14">
+          <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+            <span className="drift-a absolute top-[10%] left-[5%] size-[340px] rounded-full bg-gold/15 blur-[110px]" />
+            <span className="drift-c absolute top-[20%] left-[40%] size-[300px] rounded-full bg-teal/10 blur-[100px]" />
+            <span className="drift-b absolute right-[5%] bottom-[5%] size-[340px] rounded-full bg-alarm/15 blur-[110px]" />
+          </div>
+          <div className="relative grid gap-5 md:grid-cols-3">
+            {STEPS.map((s, i) => (
+              <div
+                key={s.n}
+                className="glass-card flex flex-col gap-5 rounded-[22px] p-7 font-mono text-[13px] tracking-[.04em]"
+              >
+                <div className="grid h-[170px] place-items-center rounded-2xl border border-white/10 bg-void/40">
+                  {SCENES[i]}
+                </div>
+                <span className="text-gold">{s.n}/03</span>
+                <span className="font-sans text-[28px] leading-tight font-semibold tracking-[-.03em]">{s.title}</span>
+                <div className="border-t-2 border-dashed border-chalk/50" />
+                <p className="leading-relaxed text-dim">{s.body}</p>
+              </div>
+            ))}
+          </div>
         </div>
       </section>
 
@@ -128,18 +161,17 @@ export default function Home() {
         </div>
         <p className="mt-10 text-center font-mono text-sm text-dim">
           Same gas, same data, same events. Only guardians can see the alarm.{" "}
-          <a className="text-gold underline-offset-4 hover:underline" href={EVIDENCE}>See the transactions →</a>
+          <a className="text-gold underline-offset-4 hover:underline" href={EVIDENCE}>
+            See the transactions →
+          </a>
         </p>
       </section>
 
       {/* Encryption */}
       <section id="encrypted" className="px-6 py-28 lg:px-28">
         <SectionHead tag="WHAT STAYS ENCRYPTED" title="Who can read what." />
-        <div className="mt-14 grid gap-5 md:grid-cols-2">
-          <Envelope title="Which PIN you typed" holders={["nobody"]} note="The contract checks it without ever decrypting." />
-          <Envelope title="The alarm" holders={["guardians", "contact"]} />
-          <Envelope title="SOS note and location" holders={["contact"]} note="Opened only after a fake PIN." />
-          <Envelope title="Balance, amounts, limits" holders={["you"]} />
+        <div className="mt-14">
+          <SealedGrid />
         </div>
       </section>
 
@@ -166,8 +198,12 @@ export default function Home() {
         <a className="hover:text-gold" href={`https://testnet.bscscan.com/address/${VAULT}`}>
           Vault {VAULT.slice(0, 6)}…{VAULT.slice(-4)}
         </a>
-        <Link className="hover:text-gold" href="/guardian">Guardian watch →</Link>
-        <a className="hover:text-gold" href="https://x.com/joezzyweb3">by @joezzyweb3</a>
+        <Link className="hover:text-gold" href="/guardian">
+          Guardian watch →
+        </Link>
+        <a className="hover:text-gold" href="https://x.com/joezzyweb3">
+          by @joezzyweb3
+        </a>
       </footer>
     </main>
   );

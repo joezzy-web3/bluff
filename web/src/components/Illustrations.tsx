@@ -7,11 +7,11 @@ import { Bell, Check, MapPin, Shield, User, X } from "lucide-react";
 function MiniPad({ label, dot }: { label: string; dot?: boolean }) {
   return (
     <div className="flex flex-col items-center gap-2">
-      <div className="relative flex w-[104px] flex-col items-center gap-2.5 rounded-2xl border-[1.5px] border-chalk/40 bg-void px-3 py-3.5">
-        {dot && <span className="absolute top-2 right-2 size-1.5 rounded-full bg-alarm" aria-hidden="true" />}
+      <div className="relative flex w-[104px] flex-col items-center gap-2.5 rounded-2xl border border-white/20 bg-white/[.06] px-3 py-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,.2)] backdrop-blur-md">
+        {dot && <span className="blink absolute top-2 right-2 size-1.5 rounded-full bg-alarm" aria-hidden="true" />}
         <div className="flex gap-1.5">
           {Array.from({ length: 6 }, (_, i) => (
-            <span key={i} className="size-2 rounded-full bg-chalk" />
+            <span key={i} className="pin-dot size-2 rounded-full bg-chalk" style={{ animationDelay: `${i * 0.28}s` }} />
           ))}
         </div>
         <div className="grid grid-cols-3 gap-1.5">
@@ -38,8 +38,8 @@ export function PinPairScene() {
 export function ForcedScene() {
   return (
     <div className="flex items-center justify-center gap-5" aria-hidden="true">
-      <div className="flex w-[104px] flex-col items-center gap-2 rounded-2xl border-[1.5px] border-chalk/40 bg-void px-3 py-4">
-        <span className="grid size-8 place-items-center rounded-full border border-chalk/40">
+      <div className="flex w-[104px] flex-col items-center gap-2 rounded-2xl border border-white/20 bg-white/[.06] px-3 py-4 shadow-[inset_0_1px_0_rgba(255,255,255,.2)] backdrop-blur-md">
+        <span className="sent-pop grid size-8 place-items-center rounded-full bg-chalk text-void">
           <Check className="size-4" />
         </span>
         <span className="font-sans text-sm font-semibold">Sent</span>
@@ -84,7 +84,7 @@ export function SosScene() {
         <span className="absolute inset-0 rounded-full border border-alarm/20" />
         <MapPin className="relative size-9 text-alarm" />
       </div>
-      <div className="flex w-[150px] flex-col gap-1.5 rounded-2xl border-[1.5px] border-chalk/40 bg-void p-3">
+      <div className="sos-in flex w-[160px] flex-col gap-1.5 rounded-2xl border border-white/20 bg-white/[.07] p-3 shadow-[inset_0_1px_0_rgba(255,255,255,.2)] backdrop-blur-md">
         <span className="flex items-center gap-1.5 font-mono text-[10px] tracking-[.06em] text-alarm">
           <Bell className="size-3" /> SOS
         </span>
@@ -134,10 +134,13 @@ export function ProofReceipts() {
       <div className="flex flex-col items-center gap-4">
         <div className="relative">
           <Receipt title="FAKE PIN" />
-          {/* The guardian's lens: the only view where the two differ. */}
-          <div className="absolute -right-2 -bottom-20 flex items-end md:-right-16 md:-bottom-8" aria-hidden="true">
-            <div className="lens grid size-[118px] place-items-center rounded-full border-[5px] border-gold bg-void shadow-[0_16px_40px_rgba(0,0,0,.5)]">
-              <span className="flex flex-col items-center gap-0.5">
+          {/* The guardian's lens: scans the receipt, finds nothing unusual, then lands on the alarm. */}
+          <div className="lens-path absolute top-0 left-0 flex items-end" aria-hidden="true">
+            <div className="lens relative grid size-[118px] place-items-center overflow-hidden rounded-full border-[5px] border-gold shadow-[0_16px_40px_rgba(0,0,0,.45)]">
+              <span className="lens-glass absolute inset-0 bg-white/10 backdrop-blur-[1.5px]" />
+              <span className="lens-dark absolute inset-0 bg-void" />
+              <span className="absolute top-3 left-4 h-6 w-10 -rotate-[30deg] rounded-full border-t-2 border-white/60" />
+              <span className="lens-alarm absolute flex flex-col items-center gap-0.5">
                 <span className="font-sans text-lg font-semibold text-alarm">ALARM</span>
                 <span className="font-mono text-[9px] tracking-[.08em] text-dim">GUARDIANS ONLY</span>
               </span>
