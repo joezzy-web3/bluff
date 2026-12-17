@@ -68,3 +68,7 @@ export const REGISTRY_ABI = parseAbi(["function isConfidentialTokenValid(address
 /** Zama's ACL on BSC testnet: who may decrypt which handle. */
 export const ACL = "0x9Adac873Ae2f737AF011f0778305Cff0B220ac36" as const;
 export const ACL_ABI = parseAbi(["function persistAllowed(bytes32 handle, address account) view returns (bool)"]);
+
+/** Zama's official cUSDC wrapper on BSC testnet and the registry that lists it. */
+export const TOKEN = "0xbD875FBC6048461f703691793049Da082CeF9e78" as const;
+export const REGISTRY = "0x84c5B9669b1BA109D31096c64AFEF1473Ac4Db43" as const;

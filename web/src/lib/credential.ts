@@ -72,3 +72,27 @@ export function unpackNote(words: readonly bigint[]): string {
   const bytes = words.flatMap((w) => Array.from({ length: 32 }, (_, i) => Number((w >> BigInt(8 * (31 - i))) & 0xffn)));
   return new TextDecoder().decode(new Uint8Array(bytes)).replace(/\0+$/u, "").trim();
 }
+
+/** Returns why a PIN is weak, or undefined. Same rules as the setup script. */
+export function pinProblem(pin: string): string | undefined {
+  if (!new RegExp(`^\\d{${PIN_DIGITS}}$`, "u").test(pin)) return `a PIN is exactly ${PIN_DIGITS} digits`;
+  if (/^(\d)\1+$/u.test(pin)) return "all digits are the same";
+  const steps = [...pin].slice(1).map((d, i) => Number(d) - Number(pin[i]));
+  if (steps.every((s) => s === 1) || steps.every((s) => s === -1)) return "digits run in sequence";
+  return undefined;
+}
+
+/** Checks the duress PIN against the real one. */
+export function duressProblem(real: string, duress: string): string | undefined {
+  return pinProblem(duress) ?? (real === duress ? "it must differ from the real PIN" : undefined);
+}
+
+/** Packs up to 128 bytes of text into the vault's four 32-byte note words, space padded. */
+export function packNote(text: string): [bigint, bigint, bigint, bigint] {
+  const raw = new TextEncoder().encode(text);
+  if (raw.length > 128) throw new Error(`note is ${raw.length} bytes; the limit is 128`);
+  const bytes = new Uint8Array(128).fill(0x20);
+  bytes.set(raw);
+  const word = (w: number) => bytes.slice(w * 32, w * 32 + 32).reduce((acc, b) => (acc << 8n) | BigInt(b), 0n);
+  return [word(0), word(1), word(2), word(3)];
+}

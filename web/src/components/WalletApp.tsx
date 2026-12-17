@@ -30,27 +30,28 @@ import {
 } from "wagmi";
 
 import { AddressAvatar } from "@/components/AddressAvatar";
+import { CreateVault } from "@/components/CreateVault";
 import { Logo } from "@/components/Logo";
+import { Button, Frame, line, Pill, Row, short, SubHeader } from "@/components/walletUi";
 import { currentLocation, deriveSecret, PIN_DIGITS } from "@/lib/credential";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
-import { ACL, ACL_ABI, CHAIN, DECIMALS, ERC20_ABI, FEES, REGISTRY_ABI, TOKEN_ABI, VAULT, VAULT_ABI } from "@/lib/vault";
+import { ACL, ACL_ABI, CHAIN, DECIMALS, ERC20_ABI, FEES, REGISTRY_ABI, TOKEN_ABI, VAULT as DEFAULT_VAULT, VAULT_ABI } from "@/lib/vault";
+import { activeOf, saveActive, saveVaults, type SavedVault, vaultsOf } from "@/lib/vaultList";
 
 // This screen is what an attacker watches over your shoulder. It looks like an ordinary wallet,
 // never mentions a second PIN, and behaves identically for every PIN typed.
 // Layout patterns (balance reveal, action row, add-funds panel, review step) follow Senza (MIT).
 
-type Screen = "home" | "add" | "amount" | "review" | "pin" | "sending" | "sent" | "activity" | "settings";
+type Screen = "home" | "add" | "amount" | "review" | "pin" | "sending" | "sent" | "activity" | "settings" | "create" | "import";
 
-const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const EXPLORER = "https://testnet.bscscan.com";
 const ZERO_HANDLE = /^0x0*$/u;
-const line = "border-chalk/15";
 
-function useVault() {
+function useVault(vault: `0x${string}`) {
   const { data, refetch, isLoading } = useReadContracts({
     contracts: (
       ["owner", "isSetup", "noteSet", "hasPending", "pendingTo", "releaseAt", "token", "registry"] as const
-    ).map((fn) => ({ address: VAULT, abi: VAULT_ABI, functionName: fn, chainId: CHAIN.id })),
+    ).map((fn) => ({ address: vault, abi: VAULT_ABI, functionName: fn, chainId: CHAIN.id })),
     query: { refetchInterval: 15_000 },
   });
   const [owner, isSetup, noteSet, hasPending, pendingTo, releaseAt, token, registry] = (data ?? []).map(
@@ -95,28 +96,6 @@ const holdText = (s: number) => (s % 3600 === 0 ? `${s / 3600} h` : `${Math.roun
 
 /* ---------- Building blocks ---------- */
 
-function Frame({
-  header,
-  children,
-  nav,
-}: {
-  header: React.ReactNode;
-  children: React.ReactNode;
-  nav?: React.ReactNode;
-}) {
-  return (
-    <main className="grid min-h-dvh place-items-center bg-void px-3 py-6">
-      <div className="flex min-h-[780px] w-full max-w-[400px] flex-col overflow-hidden rounded-[34px] border-[1.5px] border-chalk/15 bg-void-2 shadow-[0_40px_80px_rgba(0,0,0,.5)]">
-        <div className="flex flex-1 flex-col gap-6 p-5">
-          {header}
-          {children}
-        </div>
-        {nav}
-      </div>
-    </main>
-  );
-}
-
 type Tab = "home" | "amount" | "activity" | "settings";
 
 function BottomNav({ active, onGo, sendDisabled }: { active: Tab; onGo: (t: Tab) => void; sendDisabled: boolean }) {
@@ -149,75 +128,6 @@ function BottomNav({ active, onGo, sendDisabled }: { active: Tab; onGo: (t: Tab)
         );
       })}
     </nav>
-  );
-}
-
-function Pill({ children, onClick, title }: { children: React.ReactNode; onClick?: () => void; title?: string }) {
-  const cls = `flex items-center gap-2 rounded-full border ${line} px-3 py-1.5 text-xs`;
-  return onClick ? (
-    <button type="button" onClick={onClick} title={title} className={`${cls} hover:border-chalk/40`}>
-      {children}
-    </button>
-  ) : (
-    <span className={cls}>{children}</span>
-  );
-}
-
-function SubHeader({ title, onBack }: { title: string; onBack?: () => void }) {
-  return (
-    <div className="flex items-center justify-between">
-      {onBack ? (
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label="Back"
-          className={`grid size-9 place-items-center rounded-full border ${line} hover:border-chalk/40`}
-        >
-          <ChevronLeft className="size-[18px]" aria-hidden="true" />
-        </button>
-      ) : (
-        <span className="size-9" />
-      )}
-      <span className="text-[17px] font-semibold">{title}</span>
-      <span className="size-9" />
-    </div>
-  );
-}
-
-function Button({
-  children,
-  onClick,
-  disabled,
-  ghost,
-}: {
-  children: React.ReactNode;
-  onClick?: () => void;
-  disabled?: boolean;
-  ghost?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className={`w-full rounded-2xl py-4 text-base font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
-        ghost ? `border-[1.5px] ${line} text-chalk hover:border-chalk/40` : "bg-chalk text-void hover:brightness-95"
-      }`}
-    >
-      {children}
-    </button>
-  );
-}
-
-function Row({ k, v, sub }: { k: string; v: React.ReactNode; sub?: string }) {
-  return (
-    <div className={`flex items-start justify-between gap-4 border-b ${line} py-3.5`}>
-      <span className="text-sm text-dim">{k}</span>
-      <span className="flex flex-col items-end gap-1 text-right text-sm font-medium">
-        {v}
-        {sub && <span className="font-mono text-[11px] text-dim">{sub}</span>}
-      </span>
-    </div>
   );
 }
 
@@ -303,7 +213,11 @@ export function WalletApp() {
   const { switchChain } = useSwitchChain();
   const publicClient = usePublicClient({ chainId: CHAIN.id });
   const { data: walletClient } = useWalletClient();
-  const vault = useVault();
+  const [vaults, setVaults] = useState<SavedVault[]>([]);
+  const [loadedFor, setLoadedFor] = useState<string>();
+  const [active, setActive] = useState<`0x${string}`>();
+  const vaultAddr = active ?? DEFAULT_VAULT;
+  const vault = useVault(vaultAddr);
   const now = useNow();
 
   const [screen, setScreen] = useState<Screen>("home");
@@ -319,10 +233,58 @@ export function WalletApp() {
   const [verified, setVerified] = useState<boolean>();
   const [addAmount, setAddAmount] = useState("100");
   const [arrives, setArrives] = useState<{ hold: number; known: boolean }>();
-  const [holds, setHolds] = useState<{ holdNew: number; holdSeasoned: number; seasoning: number }>();
+  const [importAddr, setImportAddr] = useState("");
+  const [importName, setImportName] = useState("My wallet");
+  const [renaming, setRenaming] = useState<`0x${string}`>();
+  const [holds, setHolds] = useState<{ vault: string; holdNew: number; holdSeasoned: number; seasoning: number }>();
 
   const isOwner = address !== undefined && vault.owner?.toLowerCase() === address.toLowerCase();
   const pc = publicClient as PublicClient | undefined;
+
+  // Load this account's vaults from the device; adopt the default vault if this account owns it.
+  useEffect(() => {
+    if (!address || !pc) return;
+    let list = vaultsOf(address);
+    const finish = () => {
+      setVaults(list);
+      const saved = activeOf(address);
+      setActive(list.find((v) => v.address === saved)?.address ?? list[0]?.address);
+      setBalance(undefined);
+      setLoadedFor(address);
+    };
+    pc.readContract({ address: DEFAULT_VAULT, abi: VAULT_ABI, functionName: "owner" })
+      .then((owner) => {
+        if (owner.toLowerCase() === address.toLowerCase() && !list.some((v) => v.address === DEFAULT_VAULT)) {
+          list = [{ address: DEFAULT_VAULT, name: "Main wallet" }, ...list];
+          saveVaults(address, list);
+        }
+      })
+      .catch(() => undefined)
+      .finally(finish);
+  }, [address, pc]);
+
+  const switchVault = (v: `0x${string}`) => {
+    if (!address) return;
+    setActive(v);
+    saveActive(address, v);
+    setBalance(undefined);
+    setScreen("home");
+  };
+  const addVault = (v: `0x${string}`, name: string) => {
+    if (!address) return;
+    const next = [...vaults.filter((x) => x.address.toLowerCase() !== v.toLowerCase()), { address: v, name }];
+    setVaults(next);
+    saveVaults(address, next);
+    switchVault(v);
+  };
+  const renameVault = (v: `0x${string}`, name: string) => {
+    if (!address) return;
+    const next = vaults.map((x) => (x.address === v ? { ...x, name } : x));
+    setVaults(next);
+    saveVaults(address, next);
+  };
+  const listReady = loadedFor !== undefined && loadedFor === address;
+  const activeName = vaults.find((v) => v.address === active)?.name ?? "Wallet";
 
   // Warm up encryption while the user looks around, so sending feels quick.
   useEffect(() => {
@@ -344,16 +306,18 @@ export function WalletApp() {
 
   // Settings shows the vault's hold rules, read once from the contract.
   useEffect(() => {
-    if (screen !== "settings" || holds || !pc) return;
+    if (screen !== "settings" || holds?.vault === vaultAddr || !pc) return;
     const read = (functionName: "holdNew" | "holdSeasoned" | "seasoning") =>
-      pc.readContract({ address: VAULT, abi: VAULT_ABI, functionName }) as Promise<bigint>;
+      pc.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName }) as Promise<bigint>;
     Promise.all([read("holdNew"), read("holdSeasoned"), read("seasoning")])
-      .then(([n, k, sz]) => setHolds({ holdNew: Number(n), holdSeasoned: Number(k), seasoning: Number(sz) }))
+      .then(([n, k, sz]) =>
+        setHolds({ vault: vaultAddr, holdNew: Number(n), holdSeasoned: Number(k), seasoning: Number(sz) }),
+      )
       .catch(() => undefined);
-  }, [screen, holds, pc]);
+  }, [screen, holds, pc, vaultAddr]);
 
   const amountOk = /^\d+(\.\d{1,6})?$/u.test(amount) && Number(amount) > 0;
-  const toOk = isAddress(to) && to.toLowerCase() !== VAULT.toLowerCase();
+  const toOk = isAddress(to) && to.toLowerCase() !== vaultAddr.toLowerCase();
   const credential = usePhrase ? phrase : pin;
   const credentialOk = usePhrase ? phrase.trim().split(/\s+/u).length >= 2 : pin.length === PIN_DIGITS;
   const errorText = (e: unknown, fallback: string) => {
@@ -374,7 +338,7 @@ export function WalletApp() {
         address: vault.token,
         abi: TOKEN_ABI,
         functionName: "confidentialBalanceOf",
-        args: [VAULT],
+        args: [vaultAddr],
       });
       if (ZERO_HANDLE.test(handle)) {
         setBalance(0n);
@@ -392,7 +356,7 @@ export function WalletApp() {
       if (!allowed) {
         setProgress("Allow in your wallet");
         const hash = await walletClient.writeContract({
-          address: VAULT,
+          address: vaultAddr,
           abi: VAULT_ABI,
           functionName: "shareBalance",
           chain: CHAIN,
@@ -453,7 +417,7 @@ export function WalletApp() {
               address: token,
               abi: TOKEN_ABI,
               functionName: "wrap",
-              args: [VAULT, value],
+              args: [vaultAddr, value],
               chain: CHAIN,
               ...FEES,
             }),
@@ -481,7 +445,7 @@ export function WalletApp() {
     if (!pc) return;
     try {
       const read = <T,>(functionName: string, args: readonly unknown[] = []) =>
-        pc.readContract({ address: VAULT, abi: VAULT_ABI, functionName, args } as never) as Promise<T>;
+        pc.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName, args } as never) as Promise<T>;
       const [seen, seasoning, holdNew, holdSeasoned] = await Promise.all([
         read<bigint>("firstSeen", [to]),
         read<bigint>("seasoning"),
@@ -500,7 +464,7 @@ export function WalletApp() {
     setScreen("sending");
     try {
       setProgress("Checking");
-      const [secret, location] = await Promise.all([deriveSecret(credential, CHAIN.id, VAULT), currentLocation()]);
+      const [secret, location] = await Promise.all([deriveSecret(credential, CHAIN.id, vaultAddr), currentLocation()]);
       setPin("");
       setPhrase("");
       setProgress("Securing");
@@ -511,14 +475,14 @@ export function WalletApp() {
           { type: "euint256", value: secret },
           { type: "euint64", value: location },
         ],
-        contractAddress: VAULT,
+        contractAddress: vaultAddr,
         userAddress: address,
       });
       const [a, s, l] = enc.encryptedValues as unknown as `0x${string}`[];
       const proof = enc.inputProof as unknown as `0x${string}`;
       setProgress("Confirm in your wallet");
       const hash = await walletClient.writeContract({
-        address: VAULT,
+        address: vaultAddr,
         abi: VAULT_ABI,
         functionName: "request",
         args: [to as `0x${string}`, a, proof, s, proof, l, proof],
@@ -542,7 +506,7 @@ export function WalletApp() {
     setBusy(true);
     try {
       const hash = await walletClient.writeContract({
-        address: VAULT,
+        address: vaultAddr,
         abi: VAULT_ABI,
         functionName: "release",
         chain: CHAIN,
@@ -627,6 +591,85 @@ export function WalletApp() {
       </>,
       "One switch first.",
     );
+  if (!listReady) return gate(<p className="text-center font-mono text-sm text-dim">Loading…</p>, "Opening your wallet…");
+
+  if (screen === "create" && address && pc && walletClient) {
+    return (
+      <CreateVault
+        owner={address}
+        publicClient={pc}
+        walletClient={walletClient as never}
+        onCancel={() => setScreen("home")}
+        onDone={(v, name) => addVault(v, name)}
+      />
+    );
+  }
+
+  if (screen === "import") {
+    const addExisting = async () => {
+      if (!pc || !address) return;
+      if (!isAddress(importAddr)) return toast.error("That isn't an address");
+      setBusy(true);
+      try {
+        const [owner, isSetup] = await Promise.all([
+          pc.readContract({ address: importAddr, abi: VAULT_ABI, functionName: "owner" }),
+          pc.readContract({ address: importAddr, abi: VAULT_ABI, functionName: "isSetup" }),
+        ]);
+        if (owner.toLowerCase() !== address.toLowerCase()) return toast.error("This wallet isn't yours");
+        if (!isSetup) return toast.error("This wallet isn't set up yet");
+        addVault(importAddr, importName || "My wallet");
+        setImportAddr("");
+        toast.success("Wallet added");
+      } catch {
+        toast.error("No Bluff wallet at that address");
+      } finally {
+        setBusy(false);
+      }
+    };
+    return (
+      <Frame header={<SubHeader title="Add existing" onBack={() => setScreen(vaults.length ? "settings" : "home")} />}>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xl font-semibold">Add a wallet you already own.</span>
+          <span className="text-sm text-dim">Paste its address. Only wallets your account owns can be added.</span>
+        </div>
+        <label className="flex flex-col gap-1.5">
+          <span className="font-mono text-[11px] tracking-[.08em] text-dim">WALLET ADDRESS</span>
+          <input
+            value={importAddr}
+            onChange={(e) => setImportAddr(e.target.value.trim())}
+            placeholder="0x…"
+            spellCheck={false}
+            className={`rounded-xl border-[1.5px] ${line} bg-transparent px-3.5 py-3 font-mono text-sm outline-none focus:border-chalk/60`}
+          />
+        </label>
+        <label className="flex flex-col gap-1.5">
+          <span className="font-mono text-[11px] tracking-[.08em] text-dim">NAME ON THIS DEVICE</span>
+          <input
+            value={importName}
+            onChange={(e) => setImportName(e.target.value)}
+            className={`rounded-xl border-[1.5px] ${line} bg-transparent px-3.5 py-3 text-sm outline-none focus:border-chalk/60`}
+          />
+        </label>
+        <div className="mt-auto">
+          <Button onClick={() => void addExisting()} disabled={busy || !importAddr}>
+            {busy ? "Checking…" : "Add wallet"}
+          </Button>
+        </div>
+      </Frame>
+    );
+  }
+
+  if (vaults.length === 0)
+    return gate(
+      <>
+        <Button onClick={() => setScreen("create")}>Create wallet</Button>
+        <Button ghost onClick={() => setScreen("import")}>
+          Add existing
+        </Button>
+      </>,
+      "Let's set up your wallet.",
+    );
+
   if (vault.loading) return gate(<p className="text-center font-mono text-sm text-dim">Loading…</p>, "Opening your wallet…");
   if (!isOwner)
     return gate(
@@ -883,6 +926,64 @@ export function WalletApp() {
     return (
       <Frame header={<SubHeader title="Settings" />} nav={nav("settings")}>
         <div className="flex flex-col">
+          <span className="pb-1 font-mono text-[11px] tracking-[.08em] text-dim">WALLETS</span>
+          {vaults.map((v) => (
+            <div key={v.address} className={`flex items-center gap-3 border-b ${line} py-3`}>
+              <AddressAvatar address={v.address} size={28} />
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                {renaming === v.address ? (
+                  <input
+                    autoFocus
+                    defaultValue={v.name}
+                    aria-label="Wallet name"
+                    onBlur={(e) => {
+                      renameVault(v.address, e.target.value.trim() || v.name);
+                      setRenaming(undefined);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                    }}
+                    className="rounded-md border border-chalk/30 bg-transparent px-2 py-0.5 text-sm outline-none"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setRenaming(v.address)}
+                    className="truncate text-left text-sm font-semibold hover:underline"
+                    title="Rename"
+                  >
+                    {v.name}
+                  </button>
+                )}
+                <span className="font-mono text-[11px] text-dim">{short(v.address)}</span>
+              </div>
+              {v.address === vaultAddr ? (
+                <span className="flex items-center gap-1 text-xs text-teal">
+                  <Check className="size-3.5" aria-hidden="true" />
+                  In use
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => switchVault(v.address)}
+                  className={`rounded-full border ${line} px-3 py-1 text-xs hover:border-chalk/40`}
+                >
+                  Use
+                </button>
+              )}
+            </div>
+          ))}
+          <div className="grid grid-cols-2 gap-2 pt-3">
+            <Button ghost onClick={() => setScreen("create")}>
+              New wallet
+            </Button>
+            <Button ghost onClick={() => setScreen("import")}>
+              Add existing
+            </Button>
+          </div>
+          <span className="pt-2 text-[11px] text-dim">Names stay on this device. Tap a name to rename it.</span>
+        </div>
+        <div className="flex flex-col">
           <span className="pb-1 font-mono text-[11px] tracking-[.08em] text-dim">ACCOUNT</span>
           <Row
             k="Signed in"
@@ -903,24 +1004,40 @@ export function WalletApp() {
               <button
                 type="button"
                 onClick={() => {
-                  void navigator.clipboard.writeText(VAULT).then(() => toast.success("Address copied"));
+                  void navigator.clipboard.writeText(vaultAddr).then(() => toast.success("Address copied"));
                 }}
                 className="flex items-center gap-1.5 font-mono hover:text-chalk/80"
               >
-                {short(VAULT)} <Copy className="size-3.5" aria-hidden="true" />
+                {short(vaultAddr)} <Copy className="size-3.5" aria-hidden="true" />
               </button>
             }
           />
           <Row
             k="New addresses wait"
-            v={holds ? holdText(holds.holdNew) : "…"}
-            sub={holds ? `known after ${holdText(holds.seasoning)}` : undefined}
+            v={holds?.vault === vaultAddr ? holdText(holds.holdNew) : "…"}
+            sub={holds?.vault === vaultAddr ? `known after ${holdText(holds.seasoning)}` : undefined}
           />
-          <Row k="Known addresses wait" v={holds ? holdText(holds.holdSeasoned) : "…"} />
+          <Row k="Known addresses wait" v={holds?.vault === vaultAddr ? holdText(holds.holdSeasoned) : "…"} />
+          <Row
+            k="Guardian link"
+            v={
+              <button
+                type="button"
+                onClick={() => {
+                  const link = `${window.location.origin}/guardian?vault=${vaultAddr}`;
+                  void navigator.clipboard.writeText(link).then(() => toast.success("Guardian link copied"));
+                }}
+                className="flex items-center gap-1.5 hover:text-chalk/80"
+              >
+                Copy <Copy className="size-3.5" aria-hidden="true" />
+              </button>
+            }
+            sub="send it to your guardians and contact"
+          />
           <Row
             k="Explorer"
             v={
-              <a className="hover:underline" href={`${EXPLORER}/address/${VAULT}`} target="_blank" rel="noreferrer">
+              <a className="hover:underline" href={`${EXPLORER}/address/${vaultAddr}`} target="_blank" rel="noreferrer">
                 BscScan →
               </a>
             }
@@ -941,7 +1058,7 @@ export function WalletApp() {
         {pendingCard || <p className="text-sm text-dim">No pending transfer.</p>}
         <a
           className={`rounded-2xl border ${line} p-4 text-sm hover:border-chalk/40`}
-          href={`${EXPLORER}/address/${VAULT}`}
+          href={`${EXPLORER}/address/${vaultAddr}`}
           target="_blank"
           rel="noreferrer"
         >
@@ -966,7 +1083,14 @@ export function WalletApp() {
     <Frame header={homeHeader} nav={nav("home")}>
       <div className="flex flex-col gap-2 pt-1">
         <div className="flex items-center justify-between pb-2">
-          <span className="text-sm text-dim">Balance</span>
+          <button
+            type="button"
+            onClick={() => setScreen("settings")}
+            className="flex items-center gap-1.5 text-sm text-dim hover:text-chalk"
+            title="Switch wallet"
+          >
+            <span className="font-semibold text-chalk">{activeName}</span> · Balance
+          </button>
           {accountChip}
         </div>
         <div className="flex items-center gap-3.5">

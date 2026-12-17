@@ -1,9 +1,10 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import type { PublicClient } from "viem";
+import { isAddress, type PublicClient } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import {
   useAccount,
   useConnect,
@@ -91,15 +92,15 @@ type StopState = {
  * Finds the cancel proposal that belongs to the pending transfer. A proposal made for an earlier
  * transfer is stale; we check by simulating an approval from a guardian who hasn't approved yet.
  */
-function useStopState(publicClient: PublicClient | undefined, hasPending: boolean) {
+function useStopState(publicClient: PublicClient | undefined, hasPending: boolean, vault: `0x${string}`) {
   return useQuery({
-    queryKey: ["stop-state", VAULT, hasPending],
+    queryKey: ["stop-state", vault, hasPending],
     enabled: Boolean(publicClient) && hasPending,
     refetchInterval: 8_000,
     queryFn: async (): Promise<StopState> => {
       const pc = publicClient!;
       const read = <T,>(functionName: string, args: readonly unknown[] = []) =>
-        pc.readContract({ address: VAULT, abi: VAULT_ABI, functionName, args } as never) as Promise<T>;
+        pc.readContract({ address: vault, abi: VAULT_ABI, functionName, args } as never) as Promise<T>;
       const guardians = await read<`0x${string}`[]>("guardians");
       const count = await read<bigint>("proposalCount");
       const now = BigInt(Math.floor(Date.now() / 1000));
@@ -112,7 +113,7 @@ function useStopState(publicClient: PublicClient | undefined, hasPending: boolea
         const tester = guardians.find((_, i) => !approved[i]);
         if (!tester) continue;
         try {
-          await pc.simulateContract({ address: VAULT, abi: VAULT_ABI, functionName: "approve", args: [id], account: tester });
+          await pc.simulateContract({ address: vault, abi: VAULT_ABI, functionName: "approve", args: [id], account: tester });
         } catch {
           continue; // stale: made for an earlier transfer
         }
@@ -213,17 +214,42 @@ export function GuardianApp() {
   const publicClient = usePublicClient({ chainId: CHAIN.id });
   const { data: walletClient } = useWalletClient();
 
-  const me = address ?? "0x0000000000000000000000000000000000000000";
+  // Which vault: ?vault=0x… in the link, else the default. Demo helpers (test keys a new vault was
+  // created with) live on this device and can stand in for a guardian or contact to decrypt.
+  const [vaultAddr, setVaultAddr] = useState<`0x${string}`>(VAULT);
+  const [helperKeys, setHelperKeys] = useState<string[]>([]);
+  const [helperIdx, setHelperIdx] = useState<number>();
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const q = new URLSearchParams(window.location.search).get("vault");
+      const v = q && isAddress(q) ? (q as `0x${string}`) : VAULT;
+      setVaultAddr(v);
+      try {
+        const all = JSON.parse(window.localStorage.getItem("bluff.helpers.v1") ?? "{}") as Record<string, string[]>;
+        setHelperKeys(all[v.toLowerCase()] ?? []);
+      } catch {
+        setHelperKeys([]);
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+  const helper = useMemo(
+    () => (helperIdx === undefined ? undefined : privateKeyToAccount(helperKeys[helperIdx] as `0x${string}`)),
+    [helperIdx, helperKeys],
+  );
+  const HELPER_ROLES = ["Guardian 1", "Guardian 2", "Guardian 3", "Alert contact"];
+
+  const me = helper?.address ?? address ?? "0x0000000000000000000000000000000000000000";
   const { data, refetch, isLoading } = useReadContracts({
     contracts: [
-      { address: VAULT, abi: VAULT_ABI, functionName: "isGuardian", args: [me], chainId: CHAIN.id },
-      { address: VAULT, abi: VAULT_ABI, functionName: "isContact", args: [me], chainId: CHAIN.id },
-      { address: VAULT, abi: VAULT_ABI, functionName: "hasPending", chainId: CHAIN.id },
-      { address: VAULT, abi: VAULT_ABI, functionName: "pendingTo", chainId: CHAIN.id },
-      { address: VAULT, abi: VAULT_ABI, functionName: "releaseAt", chainId: CHAIN.id },
-      { address: VAULT, abi: VAULT_ABI, functionName: "owner", chainId: CHAIN.id },
+      { address: vaultAddr, abi: VAULT_ABI, functionName: "isGuardian", args: [me], chainId: CHAIN.id },
+      { address: vaultAddr, abi: VAULT_ABI, functionName: "isContact", args: [me], chainId: CHAIN.id },
+      { address: vaultAddr, abi: VAULT_ABI, functionName: "hasPending", chainId: CHAIN.id },
+      { address: vaultAddr, abi: VAULT_ABI, functionName: "pendingTo", chainId: CHAIN.id },
+      { address: vaultAddr, abi: VAULT_ABI, functionName: "releaseAt", chainId: CHAIN.id },
+      { address: vaultAddr, abi: VAULT_ABI, functionName: "owner", chainId: CHAIN.id },
     ],
-    query: { enabled: Boolean(address), refetchInterval: 15_000 },
+    query: { enabled: Boolean(helper ?? address), refetchInterval: 15_000 },
   });
   const [g, c, hp, pt, ra, ow] = (data ?? []).map((r) => r.result);
   const isGuardian = Boolean(g);
@@ -254,19 +280,22 @@ export function GuardianApp() {
   }, [isGuardian, isContact, publicClient]);
 
   const check = async () => {
-    if (!publicClient || !walletClient) return;
+    if (!publicClient || (!walletClient && !helper)) return;
     setChecking(true);
     try {
       const fhevm = await getFhevm(publicClient as PublicClient);
-      const latch = await publicClient.readContract({ address: VAULT, abi: VAULT_ABI, functionName: "latchHandle" });
+      const latch = await publicClient.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "latchHandle" });
       const handles: `0x${string}`[] = [latch];
       let alertHandles: readonly [readonly `0x${string}`[], `0x${string}`, `0x${string}`] | undefined;
       if (isContact) {
-        alertHandles = await publicClient.readContract({ address: VAULT, abi: VAULT_ABI, functionName: "alertHandles" });
+        alertHandles = await publicClient.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "alertHandles" });
         const [note, first, latest] = alertHandles;
         if (![...note, first, latest].some((h) => ZERO.test(h))) handles.push(...note, first, latest);
       }
-      const values = await userDecrypt(fhevm, handles, VAULT, walletClient as never);
+      const signer = helper
+        ? { account: { address: helper.address }, signTypedData: (d: never) => helper.signTypedData(d) }
+        : walletClient;
+      const values = await userDecrypt(fhevm, handles, vaultAddr, signer as never);
       const raised = values[0] === true;
       setAlarm(raised);
       if (raised && values.length === 7) {
@@ -285,7 +314,7 @@ export function GuardianApp() {
     }
   };
 
-  const stopState = useStopState(publicClient as PublicClient | undefined, hasPending);
+  const stopState = useStopState(publicClient as PublicClient | undefined, hasPending, vaultAddr);
   const myIndex = stopState.data?.guardians.findIndex((x) => x.toLowerCase() === address?.toLowerCase()) ?? -1;
   const iApproved = myIndex >= 0 && (stopState.data?.open?.approved[myIndex] ?? false);
 
@@ -302,8 +331,8 @@ export function GuardianApp() {
         return;
       }
       const hash = open
-        ? await walletClient.writeContract({ address: VAULT, abi: VAULT_ABI, functionName: "approve", args: [open.id], chain: CHAIN, ...FEES })
-        : await walletClient.writeContract({ address: VAULT, abi: VAULT_ABI, functionName: "proposeAction", args: [CANCEL], chain: CHAIN, ...FEES });
+        ? await walletClient.writeContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "approve", args: [open.id], chain: CHAIN, ...FEES })
+        : await walletClient.writeContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "proposeAction", args: [CANCEL], chain: CHAIN, ...FEES });
       await publicClient.waitForTransactionReceipt({ hash });
       const { data: after } = await refetch();
       await stopState.refetch();
@@ -317,7 +346,16 @@ export function GuardianApp() {
     }
   };
 
-  const chip = address ? (
+  const chip = helper ? (
+    <button
+      type="button"
+      onClick={() => setHelperIdx(undefined)}
+      title="Stop viewing as demo helper"
+      className="border-[1.5px] border-gold/60 px-3 py-1.5 font-mono text-xs text-gold hover:border-gold"
+    >
+      DEMO · {HELPER_ROLES[helperIdx ?? 0].toUpperCase()} · EXIT
+    </button>
+  ) : address ? (
     <button
       type="button"
       onClick={() => disconnect()}
@@ -328,7 +366,7 @@ export function GuardianApp() {
     </button>
   ) : null;
 
-  if (!isConnected) {
+  if (!isConnected && !helper) {
     return (
       <Shell>
         <h1 className="text-6xl leading-[.9] font-semibold tracking-[-.05em] sm:text-8xl">Watch over a friend.</h1>
@@ -340,10 +378,22 @@ export function GuardianApp() {
             </Button>
           ))}
         </div>
+        {helperKeys.length > 0 && (
+          <div className="flex max-w-sm flex-col gap-3 pt-4">
+            <p className="font-mono text-sm text-dim">Or view as one of this vault&apos;s demo helpers (test keys on this device):</p>
+            <div className="grid grid-cols-2 gap-2">
+              {HELPER_ROLES.map((r, i) => (
+                <Button key={r} ghost onClick={() => setHelperIdx(i)}>
+                  {r.toUpperCase()}
+                </Button>
+              ))}
+            </div>
+          </div>
+        )}
       </Shell>
     );
   }
-  if (chainId !== CHAIN.id) {
+  if (!helper && chainId !== CHAIN.id) {
     return (
       <Shell right={chip}>
         <p className="font-mono text-dim">Switch to BNB Smart Chain testnet.</p>
@@ -425,7 +475,10 @@ export function GuardianApp() {
             <div className="mt-1 text-dim">{left > 0 ? `Arrives in ${h} h ${m} m` : "Can be released now"}</div>
             <div className="mt-5 mb-5 border-t-2 border-dashed border-chalk/50" />
             {stopState.data ? <StopProgress state={stopState.data} me={address} /> : <span className="text-dim">Loading approvals…</span>}
-            {isGuardian && (
+            {isGuardian && helper && (
+              <p className="mt-5 text-dim">Demo helpers hold no gas. Connect a guardian wallet to stop a transfer.</p>
+            )}
+            {isGuardian && !helper && (
               <div className="mt-6 flex flex-col gap-3">
                 {!iApproved && (
                   <p className="text-dim">Call them first. Stopping it on-chain is visible and could tip off an attacker.</p>
