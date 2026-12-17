@@ -417,6 +417,18 @@ export function GuardianApp() {
         <div className="max-w-sm">
           <Button ghost onClick={() => disconnect()}>DISCONNECT</Button>
         </div>
+        {helperKeys.length > 0 && (
+          <div className="flex max-w-sm flex-col gap-3 pt-4">
+            <p className="font-mono text-sm text-dim">Or view as one of this vault&apos;s demo helpers:</p>
+            <div className="grid grid-cols-2 gap-2">
+              {HELPER_ROLES.map((r, i) => (
+                <Button key={r} ghost onClick={() => setHelperIdx(i)}>
+                  {r.toUpperCase()}
+                </Button>
+              ))}
+            </div>
+          </div>
+        )}
       </Shell>
     );
   }
