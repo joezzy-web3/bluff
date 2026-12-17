@@ -4,7 +4,7 @@ import { bscTestnet } from "viem/chains";
 export const CHAIN = bscTestnet;
 
 /** The testnet vault. Override with NEXT_PUBLIC_VAULT for your own deployment. */
-export const VAULT = (process.env.NEXT_PUBLIC_VAULT ?? "0x1569177c6BE7815AFA204e5760C91eE603643F34") as `0x${string}`;
+export const VAULT = (process.env.NEXT_PUBLIC_VAULT ?? "0x8F7d542a0bA643f065078726DAee66b019640c49") as `0x${string}`;
 
 /** BSC testnet refuses tips under 0.1 gwei; wallets sometimes estimate lower. */
 export const FEES = { maxPriorityFeePerGas: 200_000_000n, maxFeePerGas: 2_000_000_000n } as const;
@@ -18,6 +18,13 @@ export const VAULT_ABI = parseAbi([
   "function releaseAt() view returns (uint64)",
   "function request(address to, bytes32 encAmount, bytes amountProof, bytes32 encSecret, bytes secretProof, bytes32 encLocation, bytes locationProof)",
   "function release()",
+  "function token() view returns (address)",
+  "function registry() view returns (address)",
+  "function firstSeen(address) view returns (uint64)",
+  "function holdNew() view returns (uint64)",
+  "function holdSeasoned() view returns (uint64)",
+  "function seasoning() view returns (uint64)",
+  "function shareBalance()",
   "function isGuardian(address) view returns (bool)",
   "function isContact(address) view returns (bool)",
   "function latchHandle() view returns (bytes32)",
@@ -45,3 +52,15 @@ export const VAULT_ABI = parseAbi([
 ]);
 
 export const DECIMALS = 6;
+
+/** The ERC-7984 wrapper (cUSDC) and its public test ERC-20 (USDCMock, open mint on testnet). */
+export const TOKEN_ABI = parseAbi([
+  "function confidentialBalanceOf(address) view returns (bytes32)",
+  "function underlying() view returns (address)",
+  "function wrap(address to, uint256 amount)",
+]);
+export const ERC20_ABI = parseAbi([
+  "function mint(address to, uint256 amount)",
+  "function approve(address spender, uint256 amount) returns (bool)",
+]);
+export const REGISTRY_ABI = parseAbi(["function isConfidentialTokenValid(address) view returns (bool)"]);

@@ -5,7 +5,7 @@ import { Logo } from "@/components/Logo";
 
 const REPO = "https://github.com/joezzy-web3/bluff";
 const EVIDENCE = `${REPO}/blob/main/docs/testnet-evidence.md`;
-const VAULT = "0x1569177c6BE7815AFA204e5760C91eE603643F34";
+const VAULT = "0x8F7d542a0bA643f065078726DAee66b019640c49";
 
 const STEPS = [
   { n: "01", title: "Set two PINs", body: "A real one and a fake one. Typing either feels exactly the same." },
