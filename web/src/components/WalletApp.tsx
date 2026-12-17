@@ -15,6 +15,7 @@ import {
   useWalletClient,
 } from "wagmi";
 
+import { AddressAvatar } from "@/components/AddressAvatar";
 import { Logo } from "@/components/Logo";
 import { currentLocation, deriveSecret, PIN_DIGITS } from "@/lib/credential";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
@@ -510,7 +511,7 @@ export function WalletApp() {
 
   const accountChip = address && (
     <Pill onClick={() => disconnect()} title="Disconnect">
-      <span className="size-5 rounded-full bg-gradient-to-br from-[#3a3f4b] to-[#1c1f27]" />
+      <AddressAvatar address={address} />
       <span className="font-mono">{short(address)}</span>
       <span className="text-dim">· Disconnect</span>
     </Pill>
