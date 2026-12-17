@@ -175,7 +175,7 @@ export default function Home() {
       <section className="relative overflow-hidden px-6 pt-20 pb-64 lg:px-28">
         <div className="pixel-field hills absolute inset-x-0 bottom-0 h-[300px]" aria-hidden="true" />
         <div className="relative z-10 flex flex-col items-start gap-8">
-          <h2 className="text-6xl leading-[.86] font-semibold tracking-[-.055em] sm:text-[112px]">
+          <h2 className="text-6xl leading-[1.12] font-semibold tracking-[-.055em] sm:text-[112px]">
             Keep your
             <br />
             <span className="striped">poker face.</span>
