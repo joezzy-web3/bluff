@@ -29,6 +29,11 @@ body {
   outline: 2px solid var(--color-gold);
   outline-offset: 3px;
 }
+/* Text fields show focus with their own border, not the gold ring. */
+input:focus-visible,
+textarea:focus-visible {
+  outline: none;
+}
 
 /* Scan lines over the whole page, very faint. */
 .scan {
