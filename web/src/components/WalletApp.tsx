@@ -745,45 +745,68 @@ export function WalletApp() {
   }
 
   if (screen === "amount") {
+    const paste = async () => {
+      try {
+        setTo((await navigator.clipboard.readText()).trim());
+      } catch {
+        toast.error("Couldn't read the clipboard");
+      }
+    };
     return (
       <Frame header={<SubHeader title="Send" onBack={() => setScreen("home")} />}>
-        <label className="flex flex-col items-center gap-2 pt-8">
-          <span className="sr-only">Amount</span>
-          <input
-            inputMode="decimal"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/gu, ""))}
-            className="w-full bg-transparent text-center text-7xl font-semibold tracking-[-.05em] outline-none"
-          />
-          <span className="font-mono text-sm text-dim">cUSDC</span>
-        </label>
-        <div className="grid grid-cols-3 gap-2">
-          {["10", "50", "100"].map((v) => (
-            <button
-              key={v}
-              type="button"
-              onClick={() => setAmount(v)}
-              className={`rounded-full border-[1.5px] py-2.5 font-mono text-sm ${
-                amount === v ? "border-chalk" : `${line} hover:border-chalk/40`
-              }`}
-            >
-              {v}
-            </button>
-          ))}
+        <div className="flex flex-col items-center gap-2.5 pt-2">
+          <Coin confidential size={56} />
+          <span className="font-semibold">cUSDC</span>
         </div>
-        <label className="mt-4 flex flex-col gap-2">
-          <span className="font-mono text-xs tracking-[.08em] text-dim">TO</span>
-          <input
-            value={to}
-            onChange={(e) => setTo(e.target.value.trim())}
-            placeholder="0x…"
-            spellCheck={false}
-            className={`rounded-2xl border-[1.5px] ${line} bg-transparent px-4 py-4 font-mono text-sm outline-none focus:border-chalk/60`}
-          />
+        <label className="flex flex-col gap-2">
+          <span className="font-semibold">To</span>
+          <span className={`flex items-center gap-2 rounded-2xl border-[1.5px] ${line} px-4 focus-within:border-chalk/60`}>
+            <input
+              value={to}
+              onChange={(e) => setTo(e.target.value.trim())}
+              placeholder="Paste an address (0x…)"
+              spellCheck={false}
+              className="min-w-0 flex-1 bg-transparent py-4 font-mono text-sm outline-none placeholder:font-sans placeholder:text-dim"
+            />
+            <button type="button" onClick={paste} className="shrink-0 font-mono text-xs text-teal hover:text-chalk">
+              PASTE
+            </button>
+          </span>
+          {to !== "" && !toOk && <span className="text-xs text-alarm">That isn&apos;t a valid address.</span>}
+        </label>
+        <label className="flex flex-col gap-2">
+          <span className="font-semibold">Amount</span>
+          <span className={`flex items-center gap-2 rounded-2xl border-[1.5px] ${line} px-4 focus-within:border-chalk/60`}>
+            <input
+              inputMode="decimal"
+              value={amount}
+              placeholder="0"
+              onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/gu, ""))}
+              className="min-w-0 flex-1 bg-transparent py-4 text-lg outline-none placeholder:text-dim"
+            />
+            <span className="shrink-0 font-semibold">cUSDC</span>
+          </span>
+          <span className="flex items-center justify-between text-sm text-dim">
+            <span className="font-mono text-xs">Amount stays encrypted</span>
+            {balance === undefined ? (
+              <span>Balance hidden</span>
+            ) : (
+              <span>
+                {formatUnits(balance, DECIMALS)} available{" "}
+                <button
+                  type="button"
+                  onClick={() => setAmount(formatUnits(balance, DECIMALS))}
+                  className="font-semibold text-teal hover:text-chalk"
+                >
+                  Max
+                </button>
+              </span>
+            )}
+          </span>
         </label>
         <div className="mt-auto">
           <Button onClick={toReview} disabled={!amountOk || !toOk}>
-            Review
+            Continue
           </Button>
         </div>
       </Frame>
