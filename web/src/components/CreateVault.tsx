@@ -3,23 +3,22 @@
 import { Check, ChevronLeft, Copy, Delete, Lock, MessageSquareWarning, ShieldAlert, Sparkles, Users } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { isAddress, type PublicClient } from "viem";
+import { isAddress, parseEventLogs, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 import { line, short } from "@/components/walletUi";
 import { deriveSecret, duressProblem, packNote, pinProblem } from "@/lib/credential";
 import { getFhevm } from "@/lib/fhe";
-import { CHAIN, FEES, REGISTRY, TOKEN, VAULT_ABI } from "@/lib/vault";
+import { CHAIN, FACTORY, FEES, TOKEN, VAULT_ABI } from "@/lib/vault";
 import { saveVaults, vaultsOf } from "@/lib/vaultList";
-import { VAULT_ARTIFACT_ABI, VAULT_BYTECODE } from "@/lib/vaultArtifact";
+import { FACTORY_ABI } from "@/lib/factoryArtifact";
 
-// Creates a vault from the browser: deploy, then setup (encrypted PIN secret and limits), then the
+// Creates a vault from the browser: one call to BluffFactory (owner = this wallet), then setup (encrypted PIN secret and limits), then the
 // encrypted SOS note. The same three steps as the setup script, signed by the connected wallet.
 // One question per screen: real PIN, fake PIN, people, limits, SOS; then the three confirmations.
 
 type Step = "real" | "real2" | "fake" | "fake2" | "people" | "rules" | "note" | "run" | "ready";
 type Wallet = {
-  deployContract: (args: never) => Promise<`0x${string}`>;
   writeContract: (args: never) => Promise<`0x${string}`>;
 };
 
@@ -353,26 +352,28 @@ export function CreateVault({
       const hours = (h: string) => BigInt(num(h) * 3600);
       let vault = vaultAddr;
       if (!vault) {
-        const deployHash = await walletClient.deployContract({
-          abi: VAULT_ARTIFACT_ABI,
-          bytecode: VAULT_BYTECODE,
+        // A small create() call instead of a 22.6 KB deploy, so email and phone wallets can sign it.
+        const createHash = await walletClient.writeContract({
+          address: FACTORY,
+          abi: FACTORY_ABI,
+          functionName: "create",
           args: [
             TOKEN,
-            owner,
             [g1, g2, g3],
             recovery,
             hours(holdNewH),
             hours(holdKnownH),
             BigInt(num(seasonDays) * 86_400),
             [contact],
-            REGISTRY,
           ],
           chain: CHAIN,
           ...FEES,
         } as never);
-        const receipt = await publicClient.waitForTransactionReceipt({ hash: deployHash });
-        vault = receipt.contractAddress ?? undefined;
-        if (!vault) throw new Error("The vault didn't deploy");
+        const receipt = await publicClient.waitForTransactionReceipt({ hash: createHash });
+        if (receipt.status !== "success") throw new Error("The vault wasn't created");
+        const [made] = parseEventLogs({ abi: FACTORY_ABI, logs: receipt.logs, eventName: "VaultCreated" });
+        vault = made?.args.vault;
+        if (!vault) throw new Error("The vault wasn't created");
         if (helperKeys) saveHelpers(vault, helperKeys);
         setVaultAddr(vault);
         setDone(1);

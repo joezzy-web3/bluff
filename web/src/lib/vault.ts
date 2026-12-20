@@ -72,3 +72,5 @@ export const ACL_ABI = parseAbi(["function persistAllowed(bytes32 handle, addres
 /** Zama's official cUSDC wrapper on BSC testnet and the registry that lists it. */
 export const TOKEN = "0xbD875FBC6048461f703691793049Da082CeF9e78" as const;
 export const REGISTRY = "0x84c5B9669b1BA109D31096c64AFEF1473Ac4Db43" as const;
+/** BluffFactory on BSC testnet: Create wallet makes each vault through it, with one small call. */
+export const FACTORY = (process.env.NEXT_PUBLIC_FACTORY ?? "0xaa7556b042745d81B62ECc1cb5D94c01887f5FD7") as `0x${string}`;
