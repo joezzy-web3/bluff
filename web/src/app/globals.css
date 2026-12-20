@@ -467,3 +467,36 @@ textarea:focus-visible {
     animation: none;
   }
 }
+
+/* "Who can read what": dealt cards that flip. */
+.dealt {
+  perspective: 1400px;
+}
+.dealt-inner {
+  display: block;
+  transform-style: preserve-3d;
+  transition:
+    transform 0.6s cubic-bezier(0.2, 0.8, 0.2, 1),
+    translate 0.3s ease;
+}
+.dealt:hover .dealt-inner {
+  translate: 0 -6px;
+}
+.dealt-down {
+  transform: rotateY(180deg);
+}
+.dealt-side {
+  position: absolute;
+  inset: 0;
+  border-radius: 16px;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.dealt-back {
+  transform: rotateY(180deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .dealt-inner {
+    transition: none;
+  }
+}
