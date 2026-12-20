@@ -206,20 +206,67 @@ function PinPad({ value, onChange }: { value: string; onChange: (v: string) => v
   );
 }
 
-/** Shown when the connected wallet has no tBNB for gas (common for new email wallets). */
 const FAUCET_BOT = "https://t.me/faucet_trade_bot";
 
-function FaucetHint() {
+async function copyAddress(address: string) {
+  try {
+    await navigator.clipboard.writeText(address);
+    toast.success("Address copied");
+  } catch {
+    toast.error("Couldn't copy");
+  }
+}
+
+/** The connected wallet, like a wallet app's header: tap to copy the full address. Shows its tBNB too. */
+function MyAddress({ address, gas }: { address: `0x${string}`; gas?: bigint }) {
   return (
-    <a
-      href={FAUCET_BOT}
-      target="_blank"
-      rel="noopener noreferrer"
-      className={`flex flex-col items-center gap-1 rounded-2xl border-[1.5px] ${line} px-4 py-3.5 text-center`}
+    <button
+      type="button"
+      onClick={() => void copyAddress(address)}
+      aria-label={`Copy your address ${address}`}
+      className={`flex items-center gap-2.5 rounded-full border ${line} py-1.5 pr-3.5 pl-1.5 hover:border-chalk/40`}
     >
-      <span className="text-base font-semibold text-gold">Get test BNB</span>
-      <span className="font-mono text-xs text-dim">Free from @faucet_trade_bot on Telegram</span>
-    </a>
+      <AddressAvatar address={address} size={26} />
+      <span className="flex flex-col items-start leading-tight">
+        <span className="flex items-center gap-1.5 text-[13px]">
+          My wallet · <span className="font-mono">{short(address)}</span>
+          <Copy className="size-3.5 text-dim" aria-hidden="true" />
+        </span>
+        <span className="font-mono text-[11px] text-dim">
+          {gas === undefined ? "…" : Number(formatUnits(gas, 18)).toFixed(4)} tBNB
+        </span>
+      </span>
+    </button>
+  );
+}
+
+/** Shown when the connected wallet has no tBNB for gas (common for new email wallets). */
+function FaucetHint({ address }: { address: `0x${string}` }) {
+  return (
+    <div className={`flex flex-col gap-3 rounded-2xl border-[1.5px] ${line} p-4 text-center`}>
+      <span className="flex flex-col gap-1">
+        <span className="text-base font-semibold text-gold">Get test BNB</span>
+        <span className="text-xs text-dim">Copy your address, then paste it in the bot.</span>
+      </span>
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => void copyAddress(address)}
+          className={`flex h-11 items-center justify-center gap-2 rounded-xl border-[1.5px] ${line} text-sm font-semibold hover:border-chalk/40`}
+        >
+          <Copy className="size-4" aria-hidden="true" />
+          Copy address
+        </button>
+        <a
+          href={FAUCET_BOT}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex h-11 items-center justify-center rounded-xl bg-gold text-sm font-semibold text-void hover:brightness-105"
+        >
+          Open Telegram
+        </a>
+      </div>
+    </div>
   );
 }
 
@@ -573,7 +620,7 @@ export function WalletApp() {
   );
 
   /* ---- Gates ---- */
-  const gate = (body: React.ReactNode, title = "Your wallet, with a poker face.") => (
+  const gate = (body: React.ReactNode, title = "Your wallet, with a poker face.", mine?: React.ReactNode) => (
     <Frame header={homeHeader}>
       <div className="flex flex-1 flex-col items-center justify-center gap-5 text-center">
         <span className="relative grid size-36 place-items-center">
@@ -584,6 +631,7 @@ export function WalletApp() {
         <p className="max-w-[30ch] text-sm leading-relaxed text-dim">
           Encrypted balance, held transfers, and a silent SOS only your people can read.
         </p>
+        {mine}
       </div>
       <div className="flex flex-col gap-3">{body}</div>
     </Frame>
@@ -673,13 +721,14 @@ export function WalletApp() {
   if (vaults.length === 0)
     return gate(
       <>
-        {gas?.value === BigInt(0) && <FaucetHint />}
+        {gas?.value === BigInt(0) && address && <FaucetHint address={address} />}
         <Button onClick={() => setScreen("create")}>Create wallet</Button>
         <Button ghost onClick={() => setScreen("import")}>
           Add existing
         </Button>
       </>,
       "Let's set up your wallet.",
+      address && <MyAddress address={address} gas={gas?.value} />,
     );
 
   if (vault.loading) return gate(<p className="text-center font-mono text-sm text-dim">Loading…</p>, "Opening your wallet…");
