@@ -19,6 +19,7 @@ import {
 import { Logo } from "@/components/Logo";
 import { openWalletPicker } from "@/components/Providers";
 import { unpackLocation, unpackNote } from "@/lib/credential";
+import { CANCEL, readStopState, type StopState } from "@/lib/stop";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
 import { CHAIN, FEES, VAULT, VAULT_ABI } from "@/lib/vault";
 
@@ -27,7 +28,6 @@ import { CHAIN, FEES, VAULT, VAULT_ABI } from "@/lib/vault";
 
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const ZERO = /^0x0*$/u;
-const CANCEL = 0;
 
 type Alert = { note?: string; first?: { lat: number; lon: number }; latest?: { lat: number; lon: number } };
 
@@ -84,45 +84,12 @@ function Shell({ children, right }: { children: React.ReactNode; right?: React.R
   );
 }
 
-type StopState = {
-  guardians: `0x${string}`[];
-  /** The live cancel for the current transfer, if one is open. */
-  open?: { id: bigint; approved: boolean[] };
-};
-
-/**
- * Finds the cancel proposal that belongs to the pending transfer. A proposal made for an earlier
- * transfer is stale; we check by simulating an approval from a guardian who hasn't approved yet.
- */
 function useStopState(publicClient: PublicClient | undefined, hasPending: boolean, vault: `0x${string}`) {
   return useQuery({
     queryKey: ["stop-state", vault, hasPending],
     enabled: Boolean(publicClient) && hasPending,
     refetchInterval: 8_000,
-    queryFn: async (): Promise<StopState> => {
-      const pc = publicClient!;
-      const read = <T,>(functionName: string, args: readonly unknown[] = []) =>
-        pc.readContract({ address: vault, abi: VAULT_ABI, functionName, args } as never) as Promise<T>;
-      const guardians = await read<`0x${string}`[]>("guardians");
-      const count = await read<bigint>("proposalCount");
-      const now = BigInt(Math.floor(Date.now() / 1000));
-      for (let id = count - 1n; id >= 0n && id >= count - 6n; id--) {
-        const [action, , , approvals, executed] = await read<[number, bigint, bigint, number, boolean, string]>("proposalInfo", [id]);
-        if (action !== CANCEL || executed || approvals === 0) continue;
-        const [, expiresAt] = await read<[bigint, bigint, number, boolean]>("proposalTimes", [id]);
-        if (expiresAt <= now) continue;
-        const approved = await Promise.all(guardians.map((g) => read<boolean>("approvedBy", [id, g])));
-        const tester = guardians.find((_, i) => !approved[i]);
-        if (!tester) continue;
-        try {
-          await pc.simulateContract({ address: vault, abi: VAULT_ABI, functionName: "approve", args: [id], account: tester });
-        } catch {
-          continue; // stale: made for an earlier transfer
-        }
-        return { guardians, open: { id, approved } };
-      }
-      return { guardians };
-    },
+    queryFn: () => readStopState(publicClient!, vault),
   });
 }
 

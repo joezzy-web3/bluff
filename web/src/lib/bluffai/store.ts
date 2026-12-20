@@ -1,0 +1,114 @@
+import "server-only";
+
+import { bluffAi } from "./config";
+
+// Bluff AI's small memory: which vaults it watches, which family chats to message, invite codes,
+// and which alarms it has already handled. Upstash Redis over REST when configured; otherwise a
+// per-instance map, which is enough for a local demo but forgets on every cold start.
+
+type Cmd = (string | number)[];
+const memory = new Map<string, string | Set<string>>();
+
+async function redis<T>(cmd: Cmd): Promise<T> {
+  if (bluffAi.storeUrl && bluffAi.storeToken) {
+    const res = await fetch(bluffAi.storeUrl, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${bluffAi.storeToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify(cmd),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) throw new Error(`store ${String(cmd[0])} failed`);
+    return ((await res.json()) as { result: T }).result;
+  }
+  const [op, key, ...rest] = cmd.map(String);
+  const set = () => {
+    const v = memory.get(key);
+    if (v instanceof Set) return v;
+    const s = new Set<string>();
+    memory.set(key, s);
+    return s;
+  };
+  switch (op) {
+    case "SADD":
+      rest.forEach((m) => set().add(m));
+      return 1 as T;
+    case "SREM":
+      rest.forEach((m) => set().delete(m));
+      return 1 as T;
+    case "SMEMBERS":
+      return [...set()] as T;
+    case "SET":
+      // NX: only if absent; returns null when it already existed (Redis semantics).
+      if (rest.includes("NX") && memory.has(key)) return null as T;
+      memory.set(key, rest[0]);
+      return "OK" as T;
+    case "GET":
+      return ((memory.get(key) as string | undefined) ?? null) as T;
+    case "DEL":
+      memory.delete(key);
+      return 1 as T;
+    default:
+      throw new Error(`unsupported ${op}`);
+  }
+}
+
+/* ---- chat IDs are encrypted at rest (AES-GCM) ---- */
+
+async function aesKey() {
+  if (!bluffAi.storeKey) return undefined;
+  const raw = Uint8Array.from(atob(bluffAi.storeKey), (c) => c.charCodeAt(0));
+  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+async function seal(text: string) {
+  const key = await aesKey();
+  if (!key) return `plain:${text}`;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(text)));
+  return `gcm:${btoa(String.fromCharCode(...iv, ...ct))}`;
+}
+
+async function open(sealed: string) {
+  if (sealed.startsWith("plain:")) return sealed.slice(6);
+  const key = await aesKey();
+  if (!key) return undefined;
+  const bytes = Uint8Array.from(atob(sealed.slice(4)), (c) => c.charCodeAt(0));
+  try {
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12) }, key, bytes.slice(12));
+    return new TextDecoder().decode(pt);
+  } catch {
+    return undefined;
+  }
+}
+
+const v = (vault: string) => vault.toLowerCase();
+
+export const store = {
+  watch: (vault: string) => redis(["SADD", "bai:vaults", v(vault)]),
+  watched: () => redis<string[]>(["SMEMBERS", "bai:vaults"]),
+
+  /** A family member joined via the bot: keep their chat (sealed) and the plain id hash for removal. */
+  async addChat(vault: string, chatId: string) {
+    await redis(["SADD", `bai:chats:${v(vault)}`, await seal(chatId)]);
+  },
+  async chats(vault: string) {
+    const sealed = await redis<string[]>(["SMEMBERS", `bai:chats:${v(vault)}`]);
+    const ids = await Promise.all(sealed.map(open));
+    return [...new Set(ids.filter((x): x is string => Boolean(x)))];
+  },
+
+  /** Invite codes from the owner's signed request; a week to use. */
+  saveInvite: (code: string, vault: string) => redis(["SET", `bai:invite:${code}`, v(vault), "EX", 7 * 86_400]),
+  inviteVault: (code: string) => redis<string | null>(["GET", `bai:invite:${code}`]),
+
+  /** True the first time only, for this transfer: one alert per alarm, however many checks run. */
+  async claimAlert(vault: string, releaseAt: number) {
+    const ok = await redis<string | null>(["SET", `bai:sent:${v(vault)}:${releaseAt}`, String(Date.now()), "NX", "EX", 30 * 86_400]);
+    return ok === "OK";
+  },
+  /** When this alarm was first seen, for the late auto-Stop. */
+  async firstSeen(vault: string, releaseAt: number) {
+    const at = await redis<string | null>(["GET", `bai:sent:${v(vault)}:${releaseAt}`]);
+    return at ? Number(at) : undefined;
+  },
+};

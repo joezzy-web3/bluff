@@ -92,3 +92,9 @@ export function pinPairProblem(real: string, duress: string): string | undefined
 export function packLocation(lat: number, lon: number): bigint {
   return (BigInt(Math.round((lat + 90) * 1e5)) << 32n) | BigInt(Math.round((lon + 180) * 1e5));
 }
+
+/** Reverses packLocation. Returns undefined for an empty slot (0 means no location was shared). */
+export function unpackLocation(packed: bigint): { lat: number; lon: number } | undefined {
+  if (packed === 0n) return undefined;
+  return { lat: Number(packed >> 32n) / 1e5 - 90, lon: Number(packed & 0xffffffffn) / 1e5 - 180 };
+}

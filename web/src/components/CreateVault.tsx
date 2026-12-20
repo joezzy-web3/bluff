@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, ChevronLeft, Copy, Delete, Lock, MessageSquareWarning, ShieldAlert, Sparkles, Users } from "lucide-react";
+import { Bot, Check, ChevronLeft, Copy, Delete, Lock, MessageSquareWarning, ShieldAlert, Sparkles, Users } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { isAddress, parseEventLogs, type PublicClient } from "viem";
@@ -10,6 +10,7 @@ import { line, short } from "@/components/walletUi";
 import { deriveSecret, duressProblem, packNote, pinProblem } from "@/lib/credential";
 import { getFhevm } from "@/lib/fhe";
 import { CHAIN, FACTORY, FEES, TOKEN, VAULT_ABI } from "@/lib/vault";
+import { useBluffAi } from "@/lib/bluffai/client";
 import { saveVaults, vaultsOf } from "@/lib/vaultList";
 import { FACTORY_ABI } from "@/lib/factoryArtifact";
 
@@ -248,6 +249,10 @@ export function CreateVault({
   const [people, setPeople] = useState<string[]>(["", "", "", "", ""]);
   const [helperKeys, setHelperKeys] = useState<string[]>();
   const [who, setWho] = useState<"demo" | "own">();
+  const ai = useBluffAi();
+  const [aiOff, setAiOff] = useState(false);
+  // Bluff AI takes the Guardian 3 seat and joins as a second alert contact.
+  const useAi = Boolean(ai?.enabled && ai.guardian && ai.contact) && !aiOff;
   const [capDay, setCapDay] = useState("100");
   const [capWindow, setCapWindow] = useState("500");
   const [customDay, setCustomDay] = useState(false);
@@ -267,15 +272,16 @@ export function CreateVault({
   const [vaultAddr, setVaultAddr] = useState<`0x${string}`>();
 
   /* ---- validation ---- */
-  const lower = people.map((p) => p.toLowerCase());
-  const peopleErrors = people.map((p, i) => {
+  const roles = useAi ? people.map((p, i) => (i === 2 ? ai!.guardian! : p)) : people;
+  const lower = [...roles, ...(useAi ? [ai!.contact!] : [])].map((p) => p.toLowerCase());
+  const peopleErrors = roles.map((p, i) => {
     if (!p) return undefined;
     if (!isAddress(p)) return "Not an address";
     if (p.toLowerCase() === owner.toLowerCase()) return "Can't be your own wallet";
     if (lower.indexOf(lower[i]) !== i) return "Each person needs a different address";
     return undefined;
   });
-  const peopleOk = people.every((p) => p) && peopleErrors.every((e) => !e);
+  const peopleOk = roles.every((p) => p) && peopleErrors.every((e) => !e);
 
   const num = (v: string) => (/^\d+$/u.test(v) ? Number(v) : NaN);
   const rulesError = (() => {
@@ -348,7 +354,7 @@ export function CreateVault({
     setStep("run");
     setRunning(true);
     try {
-      const [g1, g2, g3, contact, recovery] = people as `0x${string}`[];
+      const [g1, g2, g3, contact, recovery] = roles as `0x${string}`[];
       const hours = (h: string) => BigInt(num(h) * 3600);
       let vault = vaultAddr;
       if (!vault) {
@@ -364,7 +370,7 @@ export function CreateVault({
             hours(holdNewH),
             hours(holdKnownH),
             BigInt(num(seasonDays) * 86_400),
-            [contact],
+            useAi ? [contact, ai!.contact!] : [contact],
           ],
           chain: CHAIN,
           ...FEES,
@@ -540,19 +546,47 @@ export function CreateVault({
               <p className="px-1 font-mono text-[11px] leading-relaxed text-dim">
                 Pick people who&apos;d be out of reach if you&apos;re forced.
               </p>
-              {ROLES.map((role, i) => (
-                <Field
-                  key={role}
-                  label={role}
-                  value={people[i]}
-                  placeholder="0x…"
-                  error={peopleErrors[i]}
-                  onChange={(v) => setPeople((p) => p.map((x, j) => (j === i ? v : x)))}
-                />
-              ))}
+              {ROLES.map((role, i) =>
+                useAi && i === 2 ? (
+                  <p key={role} className="px-1 text-sm text-dim">
+                    Guardian 3 · <span className="text-chalk">Bluff AI</span>
+                  </p>
+                ) : (
+                  <Field
+                    key={role}
+                    label={role}
+                    value={people[i]}
+                    placeholder="0x…"
+                    error={peopleErrors[i]}
+                    onChange={(v) => setPeople((p) => p.map((x, j) => (j === i ? v : x)))}
+                  />
+                ),
+              )}
             </div>
           )}
         </div>
+        {ai?.enabled && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={useAi}
+            onClick={() => setAiOff((o) => !o)}
+            className={`mt-3 flex w-full items-center gap-3.5 rounded-[20px] border-2 bg-void p-4 text-left ${
+              useAi ? "border-teal/60" : "border-chalk/10 hover:border-chalk/25"
+            }`}
+          >
+            <span className="grid size-11 shrink-0 place-items-center rounded-[14px] bg-chalk/5" aria-hidden="true">
+              <Bot className="size-[22px] text-teal" />
+            </span>
+            <span className="flex flex-1 flex-col gap-0.5">
+              <span className="font-semibold">Bluff AI</span>
+              <span className="text-[13px] text-dim">Texts your family if you&apos;re forced. Never moves money.</span>
+            </span>
+            <span className={`relative h-7 w-12 shrink-0 rounded-full transition ${useAi ? "bg-teal" : "bg-chalk/15"}`} aria-hidden="true">
+              <span className={`absolute top-1 size-5 rounded-full bg-void transition-all ${useAi ? "left-6" : "left-1"}`} />
+            </span>
+          </button>
+        )}
         <div className="mt-auto pt-6">
           <GoldButton onClick={go("rules")} disabled={!peopleOk}>
             Next

@@ -1,0 +1,23 @@
+name: Bluff AI sweep
+
+# The backup for Bluff AI: every 10 minutes, ask the site to check the vaults it watches, in case
+# a phone never pinged after a send (for example, switched off right away). Free on public repos.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ask Bluff AI to check
+        env:
+          SECRET: ${{ secrets.BLUFF_AI_CRON_SECRET }}
+          URL: ${{ vars.BLUFF_AI_URL || 'https://bluffvault.vercel.app' }}
+        run: |
+          if [ -z "$SECRET" ]; then echo "BLUFF_AI_CRON_SECRET not set; skipping."; exit 0; fi
+          curl -fsS --max-time 90 -H "Authorization: Bearer $SECRET" "$URL/api/bluff-ai/sweep"

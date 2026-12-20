@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test:bluff-ai": "node --experimental-strip-types --no-warnings --test tests/bluff-ai.test.mjs"
   },
   "dependencies": {
     "@fhevm/sdk": "^0.14.9",
@@ -26,6 +27,7 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-hook-form": "^7.93.0",
+    "server-only": "^0.0.1",
     "sonner": "^2.0.8",
     "tailwind-merge": "^3.7.3",
     "vaul": "^1.1.2",

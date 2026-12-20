@@ -43,10 +43,13 @@
     "prettier:write": "prettier --write \"**/*.{js,json,md,ts,yml}\"",
     "test": "hardhat test",
     "test:coverage": "hardhat test --coverage",
-    "verify:sepolia": "hardhat verify --network sepolia"
+    "verify:sepolia": "hardhat verify --network sepolia",
+    "mcp": "tsx mcp/bluff-mcp.ts",
+    "bluff-ai:setup": "node scripts/bluff-ai-setup.mjs"
   },
   "dependencies": {
     "@fhevm/solidity": "^0.14.9",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@scure/bip39": "^2.5.0",
     "encrypted-types": "^0.0.4",
     "hash-wasm": "^4.13.0"

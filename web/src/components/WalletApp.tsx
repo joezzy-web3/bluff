@@ -15,8 +15,10 @@ import {
   LogIn,
   LogOut,
   Plus,
+  Send,
   Settings,
 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -37,6 +39,8 @@ import { CreateVault } from "@/components/CreateVault";
 import { Logo } from "@/components/Logo";
 import { openWalletPicker } from "@/components/Providers";
 import { Button, Frame, line, Pill, Row, short, SubHeader } from "@/components/walletUi";
+import { pingBluffAi, useBluffAi } from "@/lib/bluffai/client";
+import { inviteMessage } from "@/lib/bluffai/invite";
 import { currentLocation, deriveSecret, PIN_DIGITS } from "@/lib/credential";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
 import { ACL, ACL_ABI, CHAIN, DECIMALS, ERC20_ABI, FEES, REGISTRY_ABI, TOKEN_ABI, VAULT as DEFAULT_VAULT, VAULT_ABI } from "@/lib/vault";
@@ -120,6 +124,9 @@ function saveSent(vault: string, list: SentRecord[]) {
     // storage blocked: Activity shows this visit's sends only
   }
 }
+
+/** Wall-clock time for event handlers (kept outside components so render stays pure). */
+const clockNow = () => Date.now();
 
 function when(at: number) {
   if (!at) return "";
@@ -335,6 +342,7 @@ export function WalletApp() {
 
   const isOwner = address !== undefined && vault.owner?.toLowerCase() === address.toLowerCase();
 
+
   // eslint-disable-next-line react-hooks/exhaustive-deps -- sentTick re-reads storage after a send
   const sentLog = useMemo(() => loadSent(vaultAddr), [vaultAddr, sentTick]);
   // The send still waiting in the vault, as typed. Without a record (sent from another device) it
@@ -360,6 +368,41 @@ export function WalletApp() {
   // One transfer at a time on-chain; a second one gets a dull, ordinary-looking message instead of a greyed button.
   const openSend = () => (vault.hasPending ? toast("Network busy, try again later") : setScreen("amount"));
   const pc = publicClient as PublicClient | undefined;
+
+  // Bluff AI: on for this vault when its contact address is one of the vault's alert contacts.
+  const ai = useBluffAi();
+  const aiOn = useQuery({
+    queryKey: ["bluff-ai-on", vaultAddr, ai?.contact],
+    enabled: Boolean(pc && ai?.contact),
+    queryFn: () =>
+      pc!.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "isContact", args: [ai!.contact!] }) as Promise<boolean>,
+  }).data;
+  const [inviting, setInviting] = useState(false);
+  const inviteFamily = async () => {
+    if (!walletClient || !address) return;
+    setInviting(true);
+    try {
+      const issuedAt = clockNow();
+      const signature = await walletClient.signMessage({ account: address, message: inviteMessage(vaultAddr, issuedAt) });
+      const res = await fetch("/api/bluff-ai/invite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ vault: vaultAddr, issuedAt, signature }),
+      });
+      if (!res.ok) throw new Error("Couldn't make an invite");
+      const { link } = (await res.json()) as { link: string };
+      const text = "Watch over me on Bluff: tap Start, and you'll only hear from this bot if I'm ever forced to pay.";
+      if (typeof navigator.share === "function") await navigator.share({ text, url: link }).catch(() => undefined);
+      else {
+        await navigator.clipboard.writeText(`${text} ${link}`);
+        toast.success("Invite link copied. Send it to family.");
+      }
+    } catch (e) {
+      toast.error(errorText(e, "Couldn't make an invite"));
+    } finally {
+      setInviting(false);
+    }
+  };
 
   // Load this account's vaults from the device; adopt the default vault if this account owns it.
   useEffect(() => {
@@ -594,6 +637,7 @@ export function WalletApp() {
       const next = [{ hash, to, amount, at: Date.now() }, ...loadSent(vaultAddr)];
       saveSent(vaultAddr, next);
       setSentTick((t) => t + 1);
+      pingBluffAi(vaultAddr);
       setBalance(undefined);
       await vault.refetch();
       setScreen("sent");
@@ -1189,6 +1233,28 @@ export function WalletApp() {
             }
           />
         </div>
+        {ai?.enabled && (
+          <div className="flex flex-col">
+            <span className="pb-1 font-mono text-[11px] tracking-[.08em] text-dim">BLUFF AI</span>
+            <Row k="Status" v={aiOn ? "On" : "Off"} sub={aiOn ? "texts your family if you're forced" : "add it when you create a wallet"} />
+            {aiOn && isOwner && (
+              <Row
+                k="Family on Telegram"
+                v={
+                  <button
+                    type="button"
+                    onClick={() => void inviteFamily()}
+                    disabled={inviting}
+                    className="flex items-center gap-1.5 hover:text-chalk/80 disabled:opacity-50"
+                  >
+                    {inviting ? "Sign in wallet…" : "Invite"} <Send className="size-3.5" aria-hidden="true" />
+                  </button>
+                }
+                sub="each person taps Start once"
+              />
+            )}
+          </div>
+        )}
         <div className="mt-auto">
           <Button ghost onClick={() => disconnect()}>
             Disconnect
