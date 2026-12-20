@@ -87,13 +87,6 @@ function useNow(ms = 1000) {
   return now;
 }
 
-function countdown(seconds: number) {
-  if (seconds <= 0) return "now";
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  return h > 0 ? `${h} h ${m} m` : `${m} m ${seconds % 60} s`;
-}
-
 const holdText = (s: number) => (s % 3600 === 0 ? `${s / 3600} h` : `${Math.round(s / 60)} min`);
 
 /* ---------- Building blocks ---------- */
@@ -299,7 +292,6 @@ export function WalletApp() {
   const [balance, setBalance] = useState<bigint>();
   const [verified, setVerified] = useState<boolean>();
   const [addAmount, setAddAmount] = useState("100");
-  const [arrives, setArrives] = useState<{ hold: number; known: boolean }>();
   const [importAddr, setImportAddr] = useState("");
   const [importName, setImportName] = useState("My wallet");
   const [renaming, setRenaming] = useState<`0x${string}`>();
@@ -502,27 +494,6 @@ export function WalletApp() {
     } finally {
       setBusy(false);
       setProgress("");
-    }
-  };
-
-  /** Reads how long this recipient waits: a new address waits holdNew, a known one holdSeasoned. */
-  const toReview = async () => {
-    setArrives(undefined);
-    setScreen("review");
-    if (!pc) return;
-    try {
-      const read = <T,>(functionName: string, args: readonly unknown[] = []) =>
-        pc.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName, args } as never) as Promise<T>;
-      const [seen, seasoning, holdNew, holdSeasoned] = await Promise.all([
-        read<bigint>("firstSeen", [to]),
-        read<bigint>("seasoning"),
-        read<bigint>("holdNew"),
-        read<bigint>("holdSeasoned"),
-      ]);
-      const known = seen !== 0n && BigInt(Math.floor(Date.now() / 1000)) - seen >= seasoning;
-      setArrives({ hold: Number(known ? holdSeasoned : holdNew), known });
-    } catch {
-      setArrives(undefined);
     }
   };
 
@@ -866,7 +837,7 @@ export function WalletApp() {
           </span>
         </label>
         <div className="mt-auto">
-          <Button onClick={toReview} disabled={!amountOk || !toOk}>
+          <Button onClick={() => setScreen("review")} disabled={!amountOk || !toOk}>
             Continue
           </Button>
         </div>
@@ -883,11 +854,6 @@ export function WalletApp() {
         </div>
         <div className="flex flex-col">
           <Row k="To" v={short(to)} />
-          <Row
-            k="Arrives"
-            v={arrives ? `in ${holdText(arrives.hold)}` : "…"}
-            sub={arrives ? (arrives.known ? "Known address" : "New address") : undefined}
-          />
           <Row k="Amount on-chain" v="Encrypted" />
           <Row k="Network" v="BNB Smart Chain testnet" />
           <Row k="Network fee" v="≈ 0.0003 tBNB" sub="estimate" />
@@ -969,9 +935,6 @@ export function WalletApp() {
           </span>
           <span className="text-5xl font-semibold tracking-[-.04em]">{amount} cUSDC</span>
           <span className="font-mono text-sm text-dim">to {short(to)}</span>
-          {vault.releaseAt !== undefined && (
-            <span className="font-mono text-sm text-dim">Arrives in {countdown(pendingLeft)}</span>
-          )}
           {sentHash && (
             <a className="font-mono text-sm underline-offset-4 hover:underline" href={`${EXPLORER}/tx/${sentHash}`}>
               View transaction →
@@ -997,12 +960,13 @@ export function WalletApp() {
         <span className="text-dim">Pending transfer</span>
         <span className="font-mono text-xs">to {short(vault.pendingTo)}</span>
       </div>
-      <span className="text-lg font-semibold">
-        {pendingLeft > 0 ? `Arrives in ${countdown(pendingLeft)}` : "Ready to release"}
-      </span>
-      <Button onClick={release} disabled={pendingLeft > 0 || busy}>
-        {busy ? "Releasing…" : pendingLeft > 0 ? "Waiting" : "Release now"}
-      </Button>
+      {/* No timer on purpose: the screen never says how long a transfer waits (README: design choices). */}
+      <span className="text-lg font-semibold">{pendingLeft > 0 ? "Processing" : "Ready to release"}</span>
+      {pendingLeft <= 0 && (
+        <Button onClick={release} disabled={busy}>
+          {busy ? "Releasing…" : "Release now"}
+        </Button>
+      )}
     </div>
   );
 
