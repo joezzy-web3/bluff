@@ -32,6 +32,7 @@ import {
 import { AddressAvatar } from "@/components/AddressAvatar";
 import { CreateVault } from "@/components/CreateVault";
 import { Logo } from "@/components/Logo";
+import { openWalletPicker } from "@/components/Providers";
 import { Button, Frame, line, Pill, Row, short, SubHeader } from "@/components/walletUi";
 import { currentLocation, deriveSecret, PIN_DIGITS } from "@/lib/credential";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
@@ -208,7 +209,7 @@ function PinPad({ value, onChange }: { value: string; onChange: (v: string) => v
 
 export function WalletApp() {
   const { address, chainId, isConnected } = useAccount();
-  const { connect, connectors, isPending: connecting } = useConnect();
+  const { isPending: connecting } = useConnect();
   const { disconnect } = useDisconnect();
   const { switchChain } = useSwitchChain();
   const publicClient = usePublicClient({ chainId: CHAIN.id });
@@ -569,19 +570,10 @@ export function WalletApp() {
     </Frame>
   );
   if (!isConnected) {
-    const list = connectors.length > 1 ? connectors.filter((c) => c.id !== "injected") : connectors;
     return gate(
-      <>
-        {list.length === 0 ? (
-          <p className="font-mono text-sm text-dim">No browser wallet found. Install MetaMask to continue.</p>
-        ) : (
-          list.map((c) => (
-            <Button key={c.uid} onClick={() => connect({ connector: c })} disabled={connecting}>
-              {connecting ? "Connecting…" : c.id === "injected" ? "Connect wallet" : `Connect ${c.name}`}
-            </Button>
-          ))
-        )}
-      </>,
+      <Button onClick={openWalletPicker} disabled={connecting}>
+        {connecting ? "Connecting…" : "Connect wallet"}
+      </Button>,
     );
   }
   if (chainId !== CHAIN.id)

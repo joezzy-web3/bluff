@@ -16,6 +16,7 @@ import {
 } from "wagmi";
 
 import { Logo } from "@/components/Logo";
+import { openWalletPicker } from "@/components/Providers";
 import { unpackLocation, unpackNote } from "@/lib/credential";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
 import { CHAIN, FEES, VAULT, VAULT_ABI } from "@/lib/vault";
@@ -208,7 +209,7 @@ function LocationCard({ label, loc }: { label: string; loc?: { lat: number; lon:
 
 export function GuardianApp() {
   const { address, chainId, isConnected } = useAccount();
-  const { connect, connectors, isPending: connecting } = useConnect();
+  const { isPending: connecting } = useConnect();
   const { disconnect } = useDisconnect();
   const { switchChain } = useSwitchChain();
   const publicClient = usePublicClient({ chainId: CHAIN.id });
@@ -372,11 +373,9 @@ export function GuardianApp() {
         <h1 className="text-6xl leading-[.9] font-semibold tracking-[-.05em] sm:text-8xl">Watch over a friend.</h1>
         <p className="max-w-md font-mono text-dim">Connect the wallet they listed as a guardian or alert contact.</p>
         <div className="max-w-sm">
-          {(connectors.length > 1 ? connectors.filter((x) => x.id !== "injected") : connectors).map((x) => (
-            <Button key={x.uid} onClick={() => connect({ connector: x })} disabled={connecting}>
-              {connecting ? "CONNECTING…" : x.id === "injected" ? "CONNECT WALLET" : `CONNECT ${x.name.toUpperCase()}`}
-            </Button>
-          ))}
+          <Button onClick={openWalletPicker} disabled={connecting}>
+            {connecting ? "CONNECTING…" : "CONNECT WALLET"}
+          </Button>
         </div>
         {helperKeys.length > 0 && (
           <div className="flex max-w-sm flex-col gap-3 pt-4">

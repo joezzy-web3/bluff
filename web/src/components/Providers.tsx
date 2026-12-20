@@ -1,24 +1,74 @@
 "use client";
 
+import { WagmiAdapter } from "@reown/appkit-adapter-wagmi";
+import { createAppKit } from "@reown/appkit/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { Toaster } from "sonner";
-import { createConfig, http, WagmiProvider } from "wagmi";
-import { injected } from "wagmi/connectors";
+import { http, WagmiProvider } from "wagmi";
 
 import { CHAIN } from "@/lib/vault";
 
-const config = createConfig({
-  chains: [CHAIN],
-  connectors: [injected()],
-  transports: { [CHAIN.id]: http(process.env.NEXT_PUBLIC_BSC_RPC_URL ?? "https://data-seed-prebsc-1-s1.bnbchain.org:8545") },
+// WalletConnect (Reown) project ID. It is public by design: it only identifies the app to the relay.
+const PROJECT_ID = process.env.NEXT_PUBLIC_REOWN_PROJECT_ID ?? "da34a9c60c78ab315ec54a938caa624c";
+
+const networks: [typeof CHAIN] = [CHAIN];
+
+const adapter = new WagmiAdapter({
+  networks,
+  projectId: PROJECT_ID,
   ssr: true,
+  transports: {
+    [CHAIN.id]: http(process.env.NEXT_PUBLIC_BSC_RPC_URL ?? "https://data-seed-prebsc-1-s1.bnbchain.org:8545"),
+  },
 });
+
+// One sheet with browser wallets, mobile wallets and a WalletConnect QR. BSC testnet only;
+// email, social logins, swaps and on-ramp are off so nothing else ever holds a key.
+// Browser only: the sheet is never needed while pages prerender.
+const appKit =
+  typeof window === "undefined"
+    ? undefined
+    : createAppKit({
+        adapters: [adapter],
+        networks,
+        defaultNetwork: CHAIN,
+        projectId: PROJECT_ID,
+        allowUnsupportedChain: false,
+        metadata: {
+          name: "Bluff",
+          description: "Your wallet, with a poker face.",
+          url: "https://bluffvault.vercel.app",
+          icons: ["https://bluffvault.vercel.app/apple-icon.png"],
+        },
+        features: {
+          analytics: false,
+          email: false,
+          socials: false,
+          swaps: false,
+          onramp: false,
+          send: false,
+          receive: false,
+          history: false,
+        },
+        themeMode: "dark",
+        themeVariables: {
+          "--w3m-accent": "#f0b90b",
+          "--w3m-color-mix": "#05070d",
+          "--w3m-color-mix-strength": 40,
+          "--w3m-border-radius-master": "2px",
+        },
+      });
+
+/** Opens the wallet picker sheet (browser wallets, phone wallets, WalletConnect QR). */
+export function openWalletPicker() {
+  void appKit?.open();
+}
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(() => new QueryClient());
   return (
-    <WagmiProvider config={config}>
+    <WagmiProvider config={adapter.wagmiConfig}>
       <QueryClientProvider client={queryClient}>
         {children}
         <Toaster theme="dark" position="top-center" toastOptions={{ style: { fontFamily: "var(--font-mono)" } }} />
