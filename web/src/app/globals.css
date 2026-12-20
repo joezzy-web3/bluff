@@ -401,3 +401,69 @@ textarea:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .sos-drop, .sos-ring, .sos-route { animation: none; }
 }
+
+/* Create-wallet flow: pulsing rings, dealt card, ready pop, PIN shake. */
+.striped-dark {
+  color: transparent;
+  background-image: repeating-linear-gradient(0deg, var(--color-void) 0 0.07em, transparent 0.07em 0.12em);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+@keyframes setup-ring {
+  from {
+    transform: scale(0.85);
+    opacity: 0.9;
+  }
+  to {
+    transform: scale(1.25);
+    opacity: 0;
+  }
+}
+@keyframes setup-deal {
+  0%,
+  100% {
+    transform: rotate(-8deg) translateY(0);
+  }
+  50% {
+    transform: rotate(8deg) translateY(-8px);
+  }
+}
+@keyframes setup-pop {
+  from {
+    transform: scale(0.6);
+  }
+}
+@keyframes pin-shake {
+  25% {
+    transform: translateX(-8px);
+  }
+  75% {
+    transform: translateX(8px);
+  }
+}
+.setup-ring {
+  animation: setup-ring 2.4s ease-out infinite;
+}
+.setup-ring-2 {
+  animation-delay: 0.8s;
+}
+.setup-ring-3 {
+  animation-delay: 1.6s;
+}
+.setup-deal {
+  animation: setup-deal 2.4s ease-in-out infinite;
+}
+.setup-pop {
+  animation: setup-pop 0.5s cubic-bezier(0.3, 1.6, 0.5, 1) both;
+}
+.pin-shake {
+  animation: pin-shake 0.3s ease-in-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .setup-ring,
+  .setup-deal,
+  .setup-pop,
+  .pin-shake {
+    animation: none;
+  }
+}
