@@ -12,11 +12,13 @@ import {
   History,
   House,
   ListFilter,
+  LogIn,
+  LogOut,
   Plus,
   Settings,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { formatUnits, isAddress, parseUnits, type PublicClient } from "viem";
 import {
@@ -44,7 +46,7 @@ import { activeOf, saveActive, saveVaults, type SavedVault, vaultsOf } from "@/l
 // never mentions a second PIN, and behaves identically for every PIN typed.
 // Layout patterns (balance reveal, action row, add-funds panel, review step) follow Senza (MIT).
 
-type Screen = "home" | "add" | "amount" | "review" | "pin" | "sending" | "sent" | "activity" | "settings" | "create" | "import";
+type Screen = "home" | "add" | "amount" | "review" | "pin" | "sending" | "sent" | "activity" | "detail" | "settings" | "create" | "import";
 
 const EXPLORER = "https://testnet.bscscan.com";
 const ZERO_HANDLE = /^0x0*$/u;
@@ -93,7 +95,42 @@ const holdText = (s: number) => (s % 3600 === 0 ? `${s / 3600} h` : `${Math.roun
 
 type Tab = "home" | "amount" | "activity" | "settings";
 
-function BottomNav({ active, onGo, sendDisabled }: { active: Tab; onGo: (t: Tab) => void; sendDisabled: boolean }) {
+/* ---------- Sends, as the person typed them ---------- */
+
+// Each send is kept on this device as typed: Activity and the balance show these amounts, never the
+// capped on-chain one, so a fake-PIN send looks exactly like a real one on a second look.
+type SentRecord = { hash: string; to: string; amount: string; at: number };
+const SENT = "bluff.sent.v1";
+
+function loadSent(vault: string): SentRecord[] {
+  try {
+    const all = JSON.parse(window.localStorage.getItem(SENT) ?? "{}") as Record<string, SentRecord[]>;
+    return all[vault.toLowerCase()] ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSent(vault: string, list: SentRecord[]) {
+  try {
+    const all = JSON.parse(window.localStorage.getItem(SENT) ?? "{}") as Record<string, SentRecord[]>;
+    all[vault.toLowerCase()] = list.slice(0, 50);
+    window.localStorage.setItem(SENT, JSON.stringify(all));
+  } catch {
+    // storage blocked: Activity shows this visit's sends only
+  }
+}
+
+function when(at: number) {
+  if (!at) return "";
+  const d = new Date(at);
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString()
+    ? `Today, ${time}`
+    : `${d.toLocaleDateString([], { day: "numeric", month: "short" })}, ${time}`;
+}
+
+function BottomNav({ active, onGo }: { active: Tab; onGo: (t: Tab) => void }) {
   const items: [Tab, string, React.ReactNode][] = [
     ["home", "Home", <House key="h" className="size-[22px]" aria-hidden="true" />],
     ["amount", "Send", <ArrowUpRight key="s" className="size-[22px]" aria-hidden="true" />],
@@ -104,16 +141,13 @@ function BottomNav({ active, onGo, sendDisabled }: { active: Tab; onGo: (t: Tab)
     <nav className={`grid grid-cols-4 border-t ${line} bg-void/60 px-2 pt-2.5 pb-3`} aria-label="Main">
       {items.map(([id, label, icon]) => {
         const on = active === id;
-        const disabled = id === "amount" && sendDisabled;
         return (
           <button
             key={id}
             type="button"
             onClick={() => onGo(id)}
-            disabled={disabled}
             aria-current={on ? "page" : undefined}
-            title={disabled ? "One transfer at a time" : undefined}
-            className={`flex flex-col items-center gap-1 rounded-xl py-1.5 text-[11px] transition disabled:opacity-30 ${
+            className={`flex flex-col items-center gap-1 rounded-xl py-1.5 text-[11px] transition ${
               on ? "text-chalk" : "text-dim hover:text-chalk"
             }`}
           >
@@ -289,7 +323,9 @@ export function WalletApp() {
   const [progress, setProgress] = useState("");
   const [sentHash, setSentHash] = useState<`0x${string}`>();
   const [busy, setBusy] = useState(false);
-  const [balance, setBalance] = useState<bigint>();
+  const [rawBalance, setBalance] = useState<bigint>();
+  const [sentTick, setSentTick] = useState(0);
+  const [detail, setDetail] = useState<string>();
   const [verified, setVerified] = useState<boolean>();
   const [addAmount, setAddAmount] = useState("100");
   const [importAddr, setImportAddr] = useState("");
@@ -298,6 +334,31 @@ export function WalletApp() {
   const [holds, setHolds] = useState<{ vault: string; holdNew: number; holdSeasoned: number; seasoning: number }>();
 
   const isOwner = address !== undefined && vault.owner?.toLowerCase() === address.toLowerCase();
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- sentTick re-reads storage after a send
+  const sentLog = useMemo(() => loadSent(vaultAddr), [vaultAddr, sentTick]);
+  // The send still waiting in the vault, as typed. Without a record (sent from another device) it
+  // still shows in Activity, just without an amount.
+  const current: SentRecord | undefined =
+    vault.hasPending && vault.pendingTo
+      ? (sentLog.find((r) => r.to.toLowerCase() === vault.pendingTo!.toLowerCase()) ?? {
+          hash: "",
+          to: vault.pendingTo,
+          amount: "",
+          at: 0,
+        })
+      : undefined;
+  const activity = current && !current.hash ? [current, ...sentLog] : sentLog;
+  // Until it finishes, the balance shows the typed amount as gone, so a second Reveal looks like a normal wallet.
+  const balance =
+    rawBalance === undefined || !current?.amount
+      ? rawBalance
+      : (() => {
+          const left = rawBalance - parseUnits(current.amount, DECIMALS);
+          return left > 0n ? left : 0n;
+        })();
+  // One transfer at a time on-chain; a second one gets a dull, ordinary-looking message instead of a greyed button.
+  const openSend = () => (vault.hasPending ? toast("Network busy, try again later") : setScreen("amount"));
   const pc = publicClient as PublicClient | undefined;
 
   // Load this account's vaults from the device; adopt the default vault if this account owns it.
@@ -530,6 +591,9 @@ export function WalletApp() {
       setProgress("Sending");
       await pc.waitForTransactionReceipt({ hash });
       setSentHash(hash);
+      const next = [{ hash, to, amount, at: Date.now() }, ...loadSent(vaultAddr)];
+      saveSent(vaultAddr, next);
+      setSentTick((t) => t + 1);
       setBalance(undefined);
       await vault.refetch();
       setScreen("sent");
@@ -586,7 +650,8 @@ export function WalletApp() {
     <Pill onClick={() => disconnect()} title="Disconnect">
       <AddressAvatar address={address} />
       <span className="font-mono">{short(address)}</span>
-      <span className="text-dim">· Disconnect</span>
+      <LogOut className="size-[15px] text-alarm" aria-hidden="true" />
+      <span className="sr-only">Disconnect</span>
     </Pill>
   );
 
@@ -610,7 +675,14 @@ export function WalletApp() {
   if (!isConnected) {
     return gate(
       <Button onClick={openWalletPicker} disabled={connecting}>
-        {connecting ? "Connecting…" : "Connect wallet"}
+        {connecting ? (
+          "Connecting…"
+        ) : (
+          <span className="inline-flex items-center justify-center gap-2">
+            <LogIn className="size-[18px] text-[#16a34a]" aria-hidden="true" />
+            Connect wallet
+          </span>
+        )}
       </Button>,
     );
   }
@@ -721,7 +793,7 @@ export function WalletApp() {
   const pendingLeft = vault.releaseAt === undefined ? 0 : vault.releaseAt - Math.floor(now / 1000);
 
   const nav = (active: Tab) => (
-    <BottomNav active={active} onGo={(t) => setScreen(t)} sendDisabled={vault.hasPending} />
+    <BottomNav active={active} onGo={(t) => (t === "amount" ? openSend() : setScreen(t))} />
   );
 
   /* ---- Screens ---- */
@@ -954,21 +1026,47 @@ export function WalletApp() {
     );
   }
 
-  const pendingCard = vault.hasPending && vault.pendingTo && (
-    <div className={`flex flex-col gap-3 rounded-2xl border ${line} p-4`}>
-      <div className="flex items-center justify-between text-sm">
-        <span className="text-dim">Pending transfer</span>
-        <span className="font-mono text-xs">to {short(vault.pendingTo)}</span>
-      </div>
-      {/* No timer on purpose: the screen never says how long a transfer waits (README: design choices). */}
-      <span className="text-lg font-semibold">{pendingLeft > 0 ? "Processing" : "Ready to release"}</span>
-      {pendingLeft <= 0 && (
-        <Button onClick={release} disabled={busy}>
-          {busy ? "Releasing…" : "Release now"}
-        </Button>
-      )}
-    </div>
-  );
+  if (screen === "detail") {
+    const r = activity.find((x) => (x.hash || "pending") === detail);
+    const isCurrent = r !== undefined && r === current;
+    return (
+      <Frame header={<SubHeader title="Sent" onBack={() => setScreen("activity")} />}>
+        {r ? (
+          <>
+            <div className="flex flex-col items-center gap-1.5 pt-2">
+              <span className={`grid size-12 place-items-center rounded-full border ${line}`}>
+                <ArrowUpRight className="size-5" aria-hidden="true" />
+              </span>
+              <span className="pt-2 text-4xl font-semibold tracking-[-.03em]">
+                {r.amount ? `${r.amount} cUSDC` : "cUSDC"}
+              </span>
+            </div>
+            <div className="flex flex-col">
+              <Row k="To" v={short(r.to)} />
+              {r.at > 0 && <Row k="Date" v={when(r.at)} />}
+              {/* No timer on purpose: the app never says how long a transfer waits (README: design choices). */}
+              <Row k="Status" v={isCurrent ? (pendingLeft > 0 ? "Processing" : "Ready to release") : "Completed"} />
+              <Row k="Network" v="BNB Smart Chain testnet" />
+            </div>
+            {r.hash && (
+              <a className="font-mono text-sm underline-offset-4 hover:underline" href={`${EXPLORER}/tx/${r.hash}`}>
+                View transaction →
+              </a>
+            )}
+            {isCurrent && pendingLeft <= 0 && (
+              <div className="mt-auto">
+                <Button onClick={release} disabled={busy}>
+                  {busy ? "Releasing…" : "Release now"}
+                </Button>
+              </div>
+            )}
+          </>
+        ) : (
+          <p className="text-sm text-dim">Not found on this device.</p>
+        )}
+      </Frame>
+    );
+  }
 
   if (screen === "settings") {
     return (
@@ -1103,7 +1201,35 @@ export function WalletApp() {
   if (screen === "activity") {
     return (
       <Frame header={<SubHeader title="Activity" />} nav={nav("activity")}>
-        {pendingCard || <p className="text-sm text-dim">No pending transfer.</p>}
+        {activity.length === 0 ? (
+          <p className="text-sm text-dim">No activity yet.</p>
+        ) : (
+          <div className="flex flex-col">
+            {activity.map((r) => (
+              <button
+                key={r.hash || "pending"}
+                type="button"
+                onClick={() => {
+                  setDetail(r.hash || "pending");
+                  setScreen("detail");
+                }}
+                className={`flex items-center gap-3 border-b ${line} py-3.5 text-left hover:bg-chalk/[.03]`}
+              >
+                <span className={`grid size-10 shrink-0 place-items-center rounded-full border ${line}`}>
+                  <ArrowUpRight className="size-[18px]" aria-hidden="true" />
+                </span>
+                <span className="flex flex-1 flex-col gap-0.5">
+                  <span className="font-semibold">Sent</span>
+                  <span className="font-mono text-xs text-dim">to {short(r.to)}</span>
+                </span>
+                <span className="flex flex-col items-end gap-0.5">
+                  <span className="font-semibold">{r.amount ? `−${r.amount} cUSDC` : "cUSDC"}</span>
+                  <span className="text-xs text-dim">{when(r.at)}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
         <a
           className={`rounded-2xl border ${line} p-4 text-sm hover:border-chalk/40`}
           href={`${EXPLORER}/address/${vaultAddr}`}
@@ -1121,8 +1247,8 @@ export function WalletApp() {
     [
       "Send",
       <ArrowUpRight key="s" className="size-[22px]" aria-hidden="true" />,
-      () => setScreen("amount"),
-      vault.hasPending,
+      openSend,
+      false,
     ],
     ["Add funds", <Plus key="a" className="size-[22px]" aria-hidden="true" />, () => setScreen("add"), false],
     ["Activity", <ListFilter key="l" className="size-[22px]" aria-hidden="true" />, () => setScreen("activity"), false],
@@ -1183,7 +1309,6 @@ export function WalletApp() {
         ))}
       </div>
 
-      {pendingCard}
 
       <div className="flex flex-col">
         <div className="flex justify-between pb-1.5">

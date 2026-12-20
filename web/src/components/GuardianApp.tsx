@@ -1,6 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import { LogIn, LogOut } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { isAddress, type PublicClient } from "viem";
@@ -361,9 +362,11 @@ export function GuardianApp() {
       type="button"
       onClick={() => disconnect()}
       title="Disconnect"
-      className="border-[1.5px] border-chalk/40 px-3 py-1.5 font-mono text-xs hover:border-chalk"
+      className="flex items-center gap-2 border-[1.5px] border-chalk/40 px-3 py-1.5 font-mono text-xs hover:border-chalk"
     >
       {short(address)}
+      <LogOut className="size-3.5 text-alarm" aria-hidden="true" />
+      <span className="sr-only">Disconnect</span>
     </button>
   ) : null;
 
@@ -374,7 +377,14 @@ export function GuardianApp() {
         <p className="max-w-md font-mono text-dim">Connect the wallet they listed as a guardian or alert contact.</p>
         <div className="max-w-sm">
           <Button onClick={openWalletPicker} disabled={connecting}>
-            {connecting ? "CONNECTING…" : "CONNECT WALLET"}
+            {connecting ? (
+              "CONNECTING…"
+            ) : (
+              <span className="inline-flex items-center justify-center gap-2">
+                <LogIn className="size-[18px] text-[#166534]" aria-hidden="true" />
+                CONNECT WALLET
+              </span>
+            )}
           </Button>
         </div>
         {helperKeys.length > 0 && (
