@@ -24,7 +24,7 @@ const adapter = new WagmiAdapter({
 });
 
 // One sheet with browser wallets, mobile wallets and a WalletConnect QR. BSC testnet only;
-// email, social logins, swaps and on-ramp are off so nothing else ever holds a key.
+// social logins, swaps and on-ramp are off.
 // Browser only: the sheet is never needed while pages prerender.
 const appKit =
   typeof window === "undefined"
@@ -41,9 +41,13 @@ const appKit =
           url: "https://bluffvault.vercel.app",
           icons: ["https://bluffvault.vercel.app/apple-icon.png"],
         },
+        // Email sign-in only (one-time code to the inbox); no social logins. Shown above the wallet list.
+        // Plain accounts (EOA), not smart accounts, so Zama's decrypt signatures verify.
+        defaultAccountTypes: { eip155: "eoa" },
         features: {
           analytics: false,
-          email: false,
+          email: true,
+          connectMethodsOrder: ["email", "wallet"],
           socials: false,
           swaps: false,
           onramp: false,

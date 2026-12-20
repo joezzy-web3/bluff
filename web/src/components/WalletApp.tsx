@@ -21,6 +21,7 @@ import { toast } from "sonner";
 import { formatUnits, isAddress, parseUnits, type PublicClient } from "viem";
 import {
   useAccount,
+  useBalance,
   useConnect,
   useDisconnect,
   usePublicClient,
@@ -205,11 +206,29 @@ function PinPad({ value, onChange }: { value: string; onChange: (v: string) => v
   );
 }
 
+/** Shown when the connected wallet has no tBNB for gas (common for new email wallets). */
+const FAUCET_BOT = "https://t.me/faucet_trade_bot";
+
+function FaucetHint() {
+  return (
+    <a
+      href={FAUCET_BOT}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={`flex flex-col items-center gap-1 rounded-2xl border-[1.5px] ${line} px-4 py-3.5 text-center`}
+    >
+      <span className="text-base font-semibold text-gold">Get test BNB</span>
+      <span className="font-mono text-xs text-dim">Free from @faucet_trade_bot on Telegram</span>
+    </a>
+  );
+}
+
 /* ---------- The app ---------- */
 
 export function WalletApp() {
   const { address, chainId, isConnected } = useAccount();
   const { isPending: connecting } = useConnect();
+  const { data: gas } = useBalance({ address, chainId: CHAIN.id, query: { refetchInterval: 15_000 } });
   const { disconnect } = useDisconnect();
   const { switchChain } = useSwitchChain();
   const publicClient = usePublicClient({ chainId: CHAIN.id });
@@ -654,6 +673,7 @@ export function WalletApp() {
   if (vaults.length === 0)
     return gate(
       <>
+        {gas?.value === BigInt(0) && <FaucetHint />}
         <Button onClick={() => setScreen("create")}>Create wallet</Button>
         <Button ghost onClick={() => setScreen("import")}>
           Add existing
