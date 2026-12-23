@@ -55,7 +55,11 @@ async function openStop(vault: `0x${string}`) {
   const count = await read<bigint>(vault, 'proposalCount');
   const now = BigInt(Math.floor(Date.now() / 1000));
   for (let id = count - 1n; id >= 0n && id >= count - 6n; id--) {
-    const [action, , , approvals, executed] = await read<[number, bigint, bigint, number, boolean]>(vault, 'proposalInfo', [id]);
+    const [action, , , approvals, executed] = await read<[number, bigint, bigint, number, boolean]>(
+      vault,
+      'proposalInfo',
+      [id],
+    );
     if (action !== CANCEL || executed || approvals === 0) continue;
     const [, expiresAt] = await read<[bigint, bigint]>(vault, 'proposalTimes', [id]);
     if (expiresAt <= now) continue;
@@ -120,18 +124,30 @@ server.registerTool(
     if (!isAddress(vault)) return fail('Not an address');
     if (!contact) return fail('Set BLUFF_MCP_CONTACT_KEY (an alert contact) to read the SOS.');
     if (!(await alarmOn(vault))) return text({ alarm: false });
-    const [note, first, latest] = await read<readonly [readonly `0x${string}`[], `0x${string}`, `0x${string}`]>(vault, 'alertHandles');
+    const [note, first, latest] = await read<readonly [readonly `0x${string}`[], `0x${string}`, `0x${string}`]>(
+      vault,
+      'alertHandles',
+    );
     const words = await Promise.all(note.map((h) => decrypt(vault, h, contact)));
     const place = async (h: `0x${string}`) =>
       ZERO.test(h) ? undefined : unpackLocation(BigInt((await decrypt(vault, h, contact)) as bigint));
     const map = (l?: { lat: number; lon: number }) =>
       l ? `https://www.google.com/maps/search/?api=1&query=${String(l.lat)},${String(l.lon)}` : null;
     const [f, l] = await Promise.all([place(first), place(latest)]);
-    return text({ alarm: true, note: unpackNote(words.map((w) => BigInt(w as bigint))) || null, firstAlarm: map(f), latest: map(l) });
+    return text({
+      alarm: true,
+      note: unpackNote(words.map((w) => BigInt(w as bigint))) || null,
+      firstAlarm: map(f),
+      latest: map(l),
+    });
   },
 );
 
-async function guardianWrite(vault: `0x${string}`, functionName: 'approve' | 'proposeAction', args: readonly unknown[]) {
+async function guardianWrite(
+  vault: `0x${string}`,
+  functionName: 'approve' | 'proposeAction',
+  args: readonly unknown[],
+) {
   const wallet = createWalletClient({ account: guardian!, chain: bscTestnet, transport: http(RPC) });
   const hash = await wallet.writeContract({ address: vault, abi: ABI, functionName, args, ...FEES } as never);
   await pc.waitForTransactionReceipt({ hash });
@@ -143,7 +159,7 @@ server.registerTool(
   {
     title: 'Confirm a Stop',
     description:
-      'Adds this guardian\'s approval to a Stop another guardian started. Two of three stop the pending transfer. Never moves money.',
+      "Adds this guardian's approval to a Stop another guardian started. Two of three stop the pending transfer. Never moves money.",
     inputSchema: vaultArg,
   },
   async ({ vault }) => {

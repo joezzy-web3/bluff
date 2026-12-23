@@ -4,6 +4,7 @@ import { Hand } from "@/components/Hand";
 import { SealedGrid } from "@/components/SealedGrid";
 import { ForcedScene, PinPairScene, ProofReceipts, SosScene } from "@/components/Illustrations";
 import { Logo } from "@/components/Logo";
+import record from "@/data/record.json";
 
 const REPO = "https://github.com/joezzy-web3/bluff";
 const EVIDENCE = `${REPO}/blob/main/docs/testnet-evidence.md`;
@@ -165,6 +166,16 @@ export default function Home() {
             See the transactions →
           </a>
         </p>
+        {record.pairs.length > 0 && (
+          <div className="mt-8 flex justify-center">
+            <Link
+              className="bg-gold px-10 py-[18px] font-mono text-base font-bold tracking-[.04em] text-void hover:brightness-110"
+              href="/verify"
+            >
+              SPOT THE FAKE YOURSELF
+            </Link>
+          </div>
+        )}
       </section>
 
       {/* Encryption */}
