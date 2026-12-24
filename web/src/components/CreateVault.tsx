@@ -10,6 +10,7 @@ import { line, short } from "@/components/walletUi";
 import { deriveSecret, duressProblem, packNote, pinProblem } from "@/lib/credential";
 import { getFhevm } from "@/lib/fhe";
 import { CHAIN, FACTORY, FEES, TOKEN, VAULT_ABI } from "@/lib/vault";
+import { useFamilyInvite } from "@/components/FamilyInvite";
 import { useBluffAi } from "@/lib/bluffai/client";
 import { saveVaults, vaultsOf } from "@/lib/vaultList";
 import { FACTORY_ABI } from "@/lib/factoryArtifact";
@@ -21,6 +22,7 @@ import { FACTORY_ABI } from "@/lib/factoryArtifact";
 type Step = "real" | "real2" | "fake" | "fake2" | "people" | "rules" | "note" | "run" | "ready";
 type Wallet = {
   writeContract: (args: never) => Promise<`0x${string}`>;
+  signMessage: (args: never) => Promise<`0x${string}`>;
 };
 
 const ROLES = ["Guardian 1", "Guardian 2", "Guardian 3", "Alert contact", "Recovery"] as const;
@@ -270,6 +272,7 @@ export function CreateVault({
   const [done, setDone] = useState(0); // steps finished: 0..3
   const [running, setRunning] = useState(false);
   const [vaultAddr, setVaultAddr] = useState<`0x${string}`>();
+  const invite = useFamilyInvite(vaultAddr, owner, walletClient);
 
   /* ---- validation ---- */
   const roles = useAi ? people.map((p, i) => (i === 2 ? ai!.guardian! : p)) : people;
@@ -786,6 +789,17 @@ export function CreateVault({
           >
             Copy guardian link
           </button>
+          {useAi && (
+            <button
+              type="button"
+              onClick={invite.press}
+              disabled={invite.busy}
+              className="h-14 w-full rounded-full bg-void font-semibold hover:bg-chalk/5 disabled:opacity-50"
+            >
+              {invite.busy ? "Sign in your wallet…" : invite.ready ? "Share the Telegram invite" : "Invite family on Telegram"}
+            </button>
+          )}
+          <p className="pt-1 text-center text-xs text-dim">Your wallet won&apos;t show these. Find them later on the Guardian page.</p>
         </div>
       </SetupFrame>
     );

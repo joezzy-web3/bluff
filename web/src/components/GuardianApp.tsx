@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { LogIn, LogOut } from "lucide-react";
+import { Copy, LogIn, LogOut, Send } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -17,13 +17,16 @@ import {
   useWalletClient,
 } from "wagmi";
 
+import { useFamilyInvite } from "@/components/FamilyInvite";
 import { Logo } from "@/components/Logo";
 import { openWalletPicker } from "@/components/Providers";
 import { SiteLinks } from "@/components/SiteLinks";
+import { useBluffAiOn } from "@/lib/bluffai/client";
 import { unpackLocation, unpackNote } from "@/lib/credential";
 import { CANCEL, readStopState, type StopState } from "@/lib/stop";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
 import { CHAIN, FEES, VAULT, VAULT_ABI } from "@/lib/vault";
+import { activeOf, type SavedVault, vaultsOf } from "@/lib/vaultList";
 
 // The guardian watch. Guardians decrypt the alarm only; alert contacts also get the SOS note and
 // both locations. Everything is decrypted in this tab after a gas-free signature.
@@ -177,6 +180,100 @@ function LocationCard({ label, loc }: { label: string; loc?: { lat: number; lon:
   );
 }
 
+const holdText = (s: number) => (s % 3600 === 0 ? `${s / 3600} h` : `${Math.round(s / 60)} min`);
+
+/** For the vault's owner. It lives here, not in the wallet, so the wallet never hints at guardians. */
+function ShareWithPeople({
+  vault,
+  owner,
+  wallet,
+  publicClient,
+  mine,
+  onPick,
+}: {
+  vault: `0x${string}`;
+  owner: `0x${string}`;
+  wallet?: { signMessage: (args: never) => Promise<`0x${string}`> };
+  publicClient?: PublicClient;
+  mine: SavedVault[];
+  onPick: (vault: `0x${string}`) => void;
+}) {
+  const aiOn = useBluffAiOn(vault, publicClient, true);
+  const invite = useFamilyInvite(vault, owner, wallet);
+  const { data: rules } = useReadContracts({
+    contracts: (["holdNew", "holdSeasoned", "seasoning"] as const).map((functionName) => ({
+      address: vault,
+      abi: VAULT_ABI,
+      functionName,
+      chainId: CHAIN.id,
+    })),
+  });
+  const [holdNew, holdSeasoned, seasoning] = (rules ?? []).map((r) =>
+    r.result === undefined ? "…" : holdText(Number(r.result)),
+  );
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/guardian?vault=${vault}`);
+      toast.success("Guardian link copied");
+    } catch {
+      toast.error("Couldn't copy");
+    }
+  };
+  return (
+    <>
+      <h1 className="text-5xl leading-[.95] font-semibold tracking-[-.045em] sm:text-7xl">Share with your people.</h1>
+      <p className="max-w-md font-mono text-dim">
+        Your guardians and alert contact open this link to watch your vault. Do this when you&apos;re alone: your wallet
+        never shows it.
+      </p>
+      {mine.length > 1 && (
+        <div className="flex flex-wrap gap-2 font-mono text-sm" role="group" aria-label="Which wallet">
+          {mine.map((v) => (
+            <button
+              key={v.address}
+              type="button"
+              aria-pressed={v.address === vault}
+              onClick={() => onPick(v.address)}
+              className={`border-[1.5px] px-3 py-2 ${v.address === vault ? "border-gold text-gold" : "border-chalk/40 hover:border-chalk"}`}
+            >
+              {v.name}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="flex max-w-sm flex-col gap-3">
+        <Button onClick={() => void copyLink()}>
+          <span className="inline-flex items-center justify-center gap-2">
+            <Copy className="size-[18px]" aria-hidden="true" />
+            COPY GUARDIAN LINK
+          </span>
+        </Button>
+        {aiOn && (
+          <Button ghost onClick={invite.press} disabled={invite.busy}>
+            <span className="inline-flex items-center justify-center gap-2">
+              <Send className="size-[18px]" aria-hidden="true" />
+              {invite.busy ? "SIGN IN YOUR WALLET…" : invite.ready ? "SHARE THE INVITE" : "INVITE FAMILY ON TELEGRAM"}
+            </span>
+          </Button>
+        )}
+      </div>
+      <dl className="flex max-w-sm flex-col gap-2.5 border-t-2 border-dashed border-chalk/40 pt-5 font-mono text-sm">
+        {[
+          ["Vault", short(vault)],
+          ["New addresses wait", holdNew ?? "…"],
+          ["Become known after", seasoning ?? "…"],
+          ["Known addresses wait", holdSeasoned ?? "…"],
+        ].map(([k, v]) => (
+          <div key={k} className="flex justify-between gap-4">
+            <dt className="text-dim">{k}</dt>
+            <dd>{v}</dd>
+          </div>
+        ))}
+      </dl>
+    </>
+  );
+}
+
 export function GuardianApp() {
   const { address, chainId, isConnected } = useAccount();
   const { isPending: connecting } = useConnect();
@@ -185,25 +282,34 @@ export function GuardianApp() {
   const publicClient = usePublicClient({ chainId: CHAIN.id });
   const { data: walletClient } = useWalletClient();
 
-  // Which vault: ?vault=0x… in the link, else the default. Demo helpers (test keys a new vault was
-  // created with) live on this device and can stand in for a guardian or contact to decrypt.
-  const [vaultAddr, setVaultAddr] = useState<`0x${string}`>(VAULT);
+  // Which vault: ?vault=0x… in the link, else the connected owner's own vault on this device, else the
+  // default. Demo helpers (test keys a new vault was created with) live on this device and can stand
+  // in for a guardian or contact to decrypt.
+  const [linked, setLinked] = useState<`0x${string}`>();
+  const [mine, setMine] = useState<{ owner: string; vaults: SavedVault[]; active?: `0x${string}` }>();
+  const own = mine && mine.owner === address ? mine : undefined;
+  const vaultAddr = linked ?? own?.active ?? own?.vaults[0]?.address ?? VAULT;
   const [helperKeys, setHelperKeys] = useState<string[]>([]);
   const [helperIdx, setHelperIdx] = useState<number>();
   useEffect(() => {
     const t = setTimeout(() => {
       const q = new URLSearchParams(window.location.search).get("vault");
-      const v = q && isAddress(q) ? (q as `0x${string}`) : VAULT;
-      setVaultAddr(v);
+      if (q && isAddress(q)) setLinked(q);
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (address) setMine({ owner: address, vaults: vaultsOf(address), active: activeOf(address) });
       try {
         const all = JSON.parse(window.localStorage.getItem("bluff.helpers.v1") ?? "{}") as Record<string, string[]>;
-        setHelperKeys(all[v.toLowerCase()] ?? []);
+        setHelperKeys(all[vaultAddr.toLowerCase()] ?? []);
       } catch {
         setHelperKeys([]);
       }
     }, 0);
     return () => clearTimeout(t);
-  }, []);
+  }, [address, vaultAddr]);
   const helper = useMemo(
     () => (helperIdx === undefined ? undefined : privateKeyToAccount(helperKeys[helperIdx] as `0x${string}`)),
     [helperIdx, helperKeys],
@@ -389,12 +495,26 @@ export function GuardianApp() {
     );
   }
   if (!isGuardian && !isContact) {
+    const isOwner = address !== undefined && owner?.toLowerCase() === address.toLowerCase();
     return (
       <Shell right={chip}>
-        <p className="font-mono text-dim">This wallet isn&apos;t a guardian or alert contact on this vault.</p>
-        <div className="max-w-sm">
-          <Button ghost onClick={() => disconnect()}>DISCONNECT</Button>
-        </div>
+        {isOwner ? (
+          <ShareWithPeople
+            vault={vaultAddr}
+            owner={address}
+            wallet={walletClient as never}
+            publicClient={publicClient as PublicClient | undefined}
+            mine={own?.vaults ?? []}
+            onPick={setLinked}
+          />
+        ) : (
+          <>
+            <p className="font-mono text-dim">This wallet isn&apos;t a guardian or alert contact on this vault.</p>
+            <div className="max-w-sm">
+              <Button ghost onClick={() => disconnect()}>DISCONNECT</Button>
+            </div>
+          </>
+        )}
         {helperKeys.length > 0 && (
           <div className="flex max-w-sm flex-col gap-3 pt-4">
             <p className="font-mono text-sm text-dim">Or view as one of this vault&apos;s demo helpers:</p>
