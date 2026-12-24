@@ -12,7 +12,11 @@ export type Deps = {
   stopState: () => Promise<{ openId?: bigint; aiApproved: boolean }>;
   approve: (id: bigint) => Promise<void>;
   proposeStop: () => Promise<void>;
-  claimAlert: (releaseAt: number) => Promise<boolean>;
+  /** Remember this vault for the 5-minute check. */
+  watch: () => Promise<unknown>;
+  /** True for one check at a time, and never again once this person has been told. */
+  claim: (releaseAt: number, chatId: string) => Promise<boolean>;
+  settle: (releaseAt: number, chatId: string, sent: boolean) => Promise<void>;
   firstSeen: (releaseAt: number) => Promise<number | undefined>;
   chats: () => Promise<string[]>;
   write: (alert: Alert) => Promise<string>;
@@ -30,17 +34,30 @@ export type Outcome = {
 export async function checkVault(vault: `0x${string}`, d: Deps): Promise<Outcome> {
   const view = await d.view();
   if (!view.aiIsContact) return { state: "not-watched" };
+  await d.watch(); // first, so a check that fails below is tried again
   if (!view.hasPending || view.releaseAt === undefined) return { state: "idle" };
 
   const { raised, alert } = await d.decrypt();
   if (!raised) return { state: "clear" };
   const out: Outcome = { state: "alarm" };
 
-  // 1. Tell family once per alarm, however many checks run.
-  if (await d.claimAlert(view.releaseAt)) {
+  const seen = (await d.firstSeen(view.releaseAt)) ?? d.now();
+
+  // 1. Tell each person once per alarm. A message that didn't arrive is tried again at the next
+  //    check, and someone who joins during the hold is told too.
+  const releaseAt = view.releaseAt;
+  const chats = await d.chats();
+  const claimed = await Promise.all(chats.map((c) => d.claim(releaseAt, c)));
+  const due = chats.filter((_, i) => claimed[i]);
+  if (due.length > 0) {
     const text = await d.write({ vault, ...alert });
-    const chats = await d.chats();
-    const sent = await Promise.all(chats.map((c) => d.send(c, text)));
+    const sent = await Promise.all(
+      due.map(async (c) => {
+        const ok = await d.send(c, text);
+        await d.settle(releaseAt, c, ok);
+        return ok;
+      }),
+    );
     out.alerted = sent.filter(Boolean).length;
   }
 
@@ -54,7 +71,6 @@ export async function checkVault(vault: `0x${string}`, d: Deps): Promise<Outcome
       }
     } else if (d.autoStopAt > 0) {
       // Nobody has started a Stop. Late in the hold, Bluff AI starts one so a human can confirm.
-      const seen = (await d.firstSeen(view.releaseAt)) ?? d.now();
       const nowS = d.now() / 1000;
       const total = view.releaseAt - seen / 1000;
       const elapsed = nowS - seen / 1000;

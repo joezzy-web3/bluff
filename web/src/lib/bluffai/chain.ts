@@ -1,13 +1,12 @@
 import "server-only";
 
-import { bscTestnet as fheBscTestnet, sepolia } from "@fhevm/sdk/chains";
-import { createFhevmClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig } from "@fhevm/sdk/viem";
+import { bscTestnet as fheBscTestnet } from "@fhevm/sdk/chains";
+import { createFhevmDecryptClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig } from "@fhevm/sdk/viem";
 import { createPublicClient, createWalletClient, http, type PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
 import { unpackLocation, unpackNote } from "@/lib/credential";
 import { userDecrypt } from "@/lib/fhe";
-import { sepoliaClient } from "@/lib/sepolia";
 import { CANCEL, readStopState } from "@/lib/stop";
 import { CHAIN, FEES, VAULT_ABI } from "@/lib/vault";
 
@@ -22,20 +21,22 @@ const ZERO = /^0x0{64}$/u;
 
 export const publicClient = createPublicClient({ chain: CHAIN, transport: http(RPC, { retryCount: 3 }) }) as PublicClient;
 
-let fhevm: ReturnType<typeof createFhevmClient> | undefined;
-/** Decrypting needs no FHE public key, so the server skips that large download. */
+let fhevm: ReturnType<typeof createFhevmDecryptClient> | undefined;
+/** Decrypt-only: the full client downloads the large encryption key as it starts, which takes too long here. */
 async function getFhevm() {
   if (!fhevm) {
     if (!hasFhevmRuntimeConfig()) setFhevmRuntimeConfig({ singleThread: true });
-    fhevm = createFhevmClient({
-      publicClient,
-      chain: fheBscTestnet,
-      options: { keyVerification: { chain: sepolia, client: sepoliaClient } },
-    });
+    fhevm = createFhevmDecryptClient({ publicClient, chain: fheBscTestnet });
   }
   await fhevm.ready;
   return fhevm;
 }
+
+/** A phone that shares no location sends 0,0, which is not a place to send anyone. */
+const place = (packed: unknown) => {
+  const at = unpackLocation(BigInt(packed as bigint));
+  return at && (at.lat !== 0 || at.lon !== 0) ? at : undefined;
+};
 
 const read = <T>(vault: `0x${string}`, functionName: string, args: readonly unknown[] = []) =>
   publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName, args } as never) as Promise<T>;
@@ -73,8 +74,8 @@ export function liveDeps(vault: `0x${string}`): Deps {
         raised: true,
         alert: {
           note: unpackNote(values.slice(1, 5).map((v) => BigInt(v as bigint))) || undefined,
-          first: unpackLocation(BigInt(values[5] as bigint)),
-          latest: unpackLocation(BigInt(values[6] as bigint)),
+          first: place(values[5]),
+          latest: place(values[6]),
         },
       };
     },
@@ -97,7 +98,9 @@ export function liveDeps(vault: `0x${string}`): Deps {
       });
       await publicClient.waitForTransactionReceipt({ hash });
     },
-    claimAlert: (releaseAt) => store.claimAlert(vault, releaseAt),
+    watch: () => store.watch(vault),
+    claim: (releaseAt, chatId) => store.claimAlert(vault, releaseAt, chatId),
+    settle: (releaseAt, chatId, sent) => store.settleAlert(vault, releaseAt, chatId, sent),
     firstSeen: (releaseAt) => store.firstSeen(vault, releaseAt),
     chats: () => store.chats(vault),
     write: writeMessage,

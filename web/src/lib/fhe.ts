@@ -37,13 +37,16 @@ export function getFhevm(publicClient: PublicClient): Promise<Fhevm> {
   return pending;
 }
 
+/** Either client can decrypt; a decrypt-only one starts without the large key download. */
+type Decryptor = Pick<Fhevm, "generateTransportKeyPair" | "signLegacyDecryptionPermit" | "decryptValues">;
+
 type Signer = { account: { address: `0x${string}` }; signTypedData: (data: never) => Promise<`0x${string}`> };
 
 type Permit = { transportKeyPair: unknown; signedPermit: unknown; expires: number };
 const permits = new Map<string, Permit>();
 
 /** One signature per wallet and contract for the whole tab session (the permit lasts a day). */
-async function permitFor(fhevm: Fhevm, contractAddress: `0x${string}`, signer: Signer): Promise<Permit> {
+async function permitFor(fhevm: Decryptor, contractAddress: `0x${string}`, signer: Signer): Promise<Permit> {
   const key = `${signer.account.address.toLowerCase()}:${contractAddress.toLowerCase()}`;
   const cached = permits.get(key);
   if (cached && cached.expires > Date.now() + 60_000) return cached;
@@ -69,7 +72,7 @@ async function permitFor(fhevm: Fhevm, contractAddress: `0x${string}`, signer: S
  * A fresh grant takes a little while to reach Zama's gateway, so this retries patiently.
  */
 export async function userDecrypt(
-  fhevm: Fhevm,
+  fhevm: Decryptor,
   handles: `0x${string}`[],
   contractAddress: `0x${string}`,
   signer: Signer,

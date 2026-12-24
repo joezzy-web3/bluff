@@ -1,5 +1,5 @@
-import { bscTestnet as fheBscTestnet, sepolia } from "@fhevm/sdk/chains";
-import { createFhevmClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig } from "@fhevm/sdk/viem";
+import { bscTestnet as fheBscTestnet } from "@fhevm/sdk/chains";
+import { createFhevmDecryptClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig } from "@fhevm/sdk/viem";
 import { createPublicClient, http, keccak256, type PublicClient, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
@@ -7,7 +7,6 @@ import record from "@/data/record.json";
 import { unpackNote } from "@/lib/credential";
 import { userDecrypt } from "@/lib/fhe";
 import { footprint, type Footprint, type ProofRecord, tally } from "@/lib/footprint";
-import { sepoliaClient } from "@/lib/sepolia";
 import { CHAIN, VAULT_ABI } from "@/lib/vault";
 
 /** Written by `npm run record`. The Verify page and its links appear once it holds a pair. */
@@ -28,16 +27,12 @@ export async function readSend(hash: `0x${string}`): Promise<Footprint> {
   return footprint(tx, receipt);
 }
 
-let fhevm: ReturnType<typeof createFhevmClient> | undefined;
-/** Decrypting needs no FHE public key, so this page skips that large download. */
+let fhevm: ReturnType<typeof createFhevmDecryptClient> | undefined;
+/** Decrypt-only: the full client downloads the large encryption key as it starts. */
 async function decryptor() {
   if (!fhevm) {
     if (!hasFhevmRuntimeConfig()) setFhevmRuntimeConfig({ singleThread: true });
-    fhevm = createFhevmClient({
-      publicClient: chain,
-      chain: fheBscTestnet,
-      options: { keyVerification: { chain: sepolia, client: sepoliaClient } },
-    });
+    fhevm = createFhevmDecryptClient({ publicClient: chain, chain: fheBscTestnet });
   }
   await fhevm.ready;
   return fhevm;

@@ -4,7 +4,6 @@ import { isAddress } from "viem";
 import { liveDeps } from "@/lib/bluffai/chain";
 import { checkVault } from "@/lib/bluffai/check";
 import { bluffAiReady } from "@/lib/bluffai/config";
-import { store } from "@/lib/bluffai/store";
 
 export const maxDuration = 60;
 
@@ -14,9 +13,10 @@ export async function POST(req: Request) {
   const { vault } = (await req.json().catch(() => ({}))) as { vault?: string };
   if (vault && isAddress(vault) && bluffAiReady()) {
     after(async () => {
+      const started = Date.now();
       try {
-        const outcome = await checkVault(vault, liveDeps(vault));
-        if (outcome.state !== "not-watched") await store.watch(vault);
+        await checkVault(vault, liveDeps(vault));
+        console.log(`[bluff-ai] check finished in ${Date.now() - started} ms`); // never the outcome
       } catch (e) {
         console.error("[bluff-ai] check failed", (e as Error).message);
       }

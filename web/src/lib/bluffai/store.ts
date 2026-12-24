@@ -83,6 +83,14 @@ async function open(sealed: string) {
 
 const v = (vault: string) => vault.toLowerCase();
 
+/** One key per person and alarm. The chat id goes in keyed and hashed, so the store never shows it. */
+async function sentKey(vault: string, releaseAt: number, chatId: string) {
+  const text = new TextEncoder().encode(`${bluffAi.storeKey ?? ""}:${chatId}`);
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", text));
+  const id = [...hash.slice(0, 12)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `bai:sent:${v(vault)}:${releaseAt}:${id}`;
+}
+
 export const store = {
   watch: (vault: string) => redis(["SADD", "bai:vaults", v(vault)]),
   watched: () => redis<string[]>(["SMEMBERS", "bai:vaults"]),
@@ -101,14 +109,20 @@ export const store = {
   saveInvite: (code: string, vault: string) => redis(["SET", `bai:invite:${code}`, v(vault), "EX", 7 * 86_400]),
   inviteVault: (code: string) => redis<string | null>(["GET", `bai:invite:${code}`]),
 
-  /** True the first time only, for this transfer: one alert per alarm, however many checks run. */
-  async claimAlert(vault: string, releaseAt: number) {
-    const ok = await redis<string | null>(["SET", `bai:sent:${v(vault)}:${releaseAt}`, String(Date.now()), "NX", "EX", 30 * 86_400]);
-    return ok === "OK";
+  /** Takes the right to tell one person about one alarm. It lapses in 2 minutes unless settled. */
+  async claimAlert(vault: string, releaseAt: number, chatId: string) {
+    return (await redis<string | null>(["SET", await sentKey(vault, releaseAt, chatId), "sending", "NX", "EX", 120])) === "OK";
   },
-  /** When this alarm was first seen, for the late auto-Stop. */
+  /** Sent: never tell them again. Not sent: free it for the next check. */
+  async settleAlert(vault: string, releaseAt: number, chatId: string, sent: boolean) {
+    const key = await sentKey(vault, releaseAt, chatId);
+    await redis(sent ? ["SET", key, "sent", "EX", 30 * 86_400] : ["DEL", key]);
+  },
+  /** When this alarm was first seen, for the late auto-Stop. The first call sets it. */
   async firstSeen(vault: string, releaseAt: number) {
-    const at = await redis<string | null>(["GET", `bai:sent:${v(vault)}:${releaseAt}`]);
+    const key = `bai:seen:${v(vault)}:${releaseAt}`;
+    await redis(["SET", key, String(Date.now()), "NX", "EX", 30 * 86_400]);
+    const at = await redis<string | null>(["GET", key]);
     return at ? Number(at) : undefined;
   },
 };

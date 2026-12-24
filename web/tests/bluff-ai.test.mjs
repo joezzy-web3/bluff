@@ -9,7 +9,7 @@ const HOUR = 3600_000;
 
 /** A world where the alarm is on, a transfer is pending for 24 h, and two family chats are listed. */
 function world(over = {}) {
-  const calls = { sent: [], approved: [], proposed: 0, claimed: new Set() };
+  const calls = { sent: [], approved: [], proposed: 0, watched: 0, claimed: new Set() };
   const start = 1_800_000_000_000;
   const deps = {
     view: async () => ({ hasPending: true, releaseAt: start / 1000 + 24 * 3600, aiIsGuardian: true, aiIsContact: true }),
@@ -17,7 +17,9 @@ function world(over = {}) {
     stopState: async () => ({ openId: undefined, aiApproved: false }),
     approve: async (id) => void calls.approved.push(id),
     proposeStop: async () => void calls.proposed++,
-    claimAlert: async (r) => (calls.claimed.has(r) ? false : (calls.claimed.add(r), true)),
+    watch: async () => void calls.watched++,
+    claim: async (r, chat) => (calls.claimed.has(`${r}:${chat}`) ? false : (calls.claimed.add(`${r}:${chat}`), true)),
+    settle: async (r, chat, sent) => void (sent || calls.claimed.delete(`${r}:${chat}`)),
     firstSeen: async () => start,
     chats: async () => ["111", "222"],
     write: async (a) => `ALERT ${a.vault} ${a.note}`,
@@ -33,7 +35,7 @@ void describe("Bluff AI", () => {
   void it("ignores vaults it doesn't watch", async () => {
     const { deps, calls } = world({ view: async () => ({ hasPending: true, releaseAt: 1, aiIsGuardian: false, aiIsContact: false }) });
     assert.deepEqual(await checkVault(VAULT, deps), { state: "not-watched" });
-    assert.equal(calls.sent.length, 0);
+    assert.equal(calls.sent.length + calls.watched, 0);
   });
 
   void it("does nothing with no pending transfer", async () => {
@@ -57,6 +59,32 @@ void describe("Bluff AI", () => {
     const second = await checkVault(VAULT, deps); // the sweep runs again
     assert.equal(second.alerted, undefined);
     assert.equal(calls.sent.length, 2);
+  });
+
+  void it("tries again for whoever Telegram missed, without repeating to the rest", async () => {
+    let down = true;
+    const got = [];
+    const { deps } = world({ send: async (chat) => (chat === "222" && down ? false : (got.push(chat), true)) });
+    assert.equal((await checkVault(VAULT, deps)).alerted, 1);
+    down = false;
+    assert.equal((await checkVault(VAULT, deps)).alerted, 1);
+    assert.equal((await checkVault(VAULT, deps)).alerted, undefined);
+    assert.deepEqual(got, ["111", "222"]);
+  });
+
+  void it("tells someone who joins after the alarm went off", async () => {
+    const list = [];
+    const { deps, calls } = world({ chats: async () => [...list] });
+    assert.equal((await checkVault(VAULT, deps)).alerted, undefined);
+    list.push("333");
+    assert.equal((await checkVault(VAULT, deps)).alerted, 1);
+    assert.equal(calls.sent.length, 1);
+  });
+
+  void it("keeps watching a vault when the check itself fails", async () => {
+    const { deps, calls } = world({ decrypt: () => Promise.reject(new Error("Zama is slow")) });
+    await assert.rejects(checkVault(VAULT, deps), /slow/u);
+    assert.equal(calls.watched, 1);
   });
 
   void it("confirms a Stop a human guardian started", async () => {
