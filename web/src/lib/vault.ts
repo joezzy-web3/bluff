@@ -1,18 +1,20 @@
 import { parseAbi } from "viem";
 import { bscTestnet } from "viem/chains";
 
+import contracts from "@/data/contracts.json";
+
 export const CHAIN = bscTestnet;
 
 /** The testnet vault. Override with NEXT_PUBLIC_VAULT for your own deployment. */
 export const VAULT = (process.env.NEXT_PUBLIC_VAULT ?? "0x8F7d542a0bA643f065078726DAee66b019640c49") as `0x${string}`;
 
-/** BSC testnet refuses tips under 0.1 gwei; wallets sometimes estimate lower. */
-export const FEES = { maxPriorityFeePerGas: 200_000_000n, maxFeePerGas: 2_000_000_000n } as const;
+/** BSC testnet refuses tips under 0.1 gwei; wallets sometimes estimate lower. An account must hold gas
+ * times the ceiling before it can send, so the ceiling stays low too. */
+export const FEES = { maxPriorityFeePerGas: 110_000_000n, maxFeePerGas: 500_000_000n } as const;
 
 export const VAULT_ABI = parseAbi([
   "function owner() view returns (address)",
-  "function isSetup() view returns (bool)",
-  "function noteSet() view returns (bool)",
+  "function isSetup() view returns (bool)", // vaults from before v0.7 only
   "function hasPending() view returns (bool)",
   "function pendingTo() view returns (address)",
   "function releaseAt() view returns (uint64)",
@@ -24,7 +26,8 @@ export const VAULT_ABI = parseAbi([
   "function holdNew() view returns (uint64)",
   "function holdSeasoned() view returns (uint64)",
   "function seasoning() view returns (uint64)",
-  "function shareBalance()",
+  "function peek(bytes32 encSecret, bytes proof, address reader)",
+  "event Peeked(bytes32 shown)",
   "function isGuardian(address) view returns (bool)",
   "function isContact(address) view returns (bool)",
   "function latchHandle() view returns (bytes32)",
@@ -53,24 +56,17 @@ export const VAULT_ABI = parseAbi([
 
 export const DECIMALS = 6;
 
-/** The ERC-7984 wrapper (cUSDC) and its public test ERC-20 (USDCMock, open mint on testnet). */
+/** The ERC-7984 wrapper (cUSDC). */
 export const TOKEN_ABI = parseAbi([
   "function confidentialBalanceOf(address) view returns (bytes32)",
-  "function underlying() view returns (address)",
-  "function wrap(address to, uint256 amount)",
-]);
-export const ERC20_ABI = parseAbi([
-  "function mint(address to, uint256 amount)",
-  "function approve(address spender, uint256 amount) returns (bool)",
 ]);
 export const REGISTRY_ABI = parseAbi(["function isConfidentialTokenValid(address) view returns (bool)"]);
-
-/** Zama's ACL on BSC testnet: who may decrypt which handle. */
-export const ACL = "0x9Adac873Ae2f737AF011f0778305Cff0B220ac36" as const;
-export const ACL_ABI = parseAbi(["function persistAllowed(bytes32 handle, address account) view returns (bool)"]);
 
 /** Zama's official cUSDC wrapper on BSC testnet and the registry that lists it. */
 export const TOKEN = "0xbD875FBC6048461f703691793049Da082CeF9e78" as const;
 export const REGISTRY = "0x84c5B9669b1BA109D31096c64AFEF1473Ac4Db43" as const;
-/** BluffFactory on BSC testnet: Create wallet makes each vault through it, with one small call. */
-export const FACTORY = (process.env.NEXT_PUBLIC_FACTORY ?? "0xaa7556b042745d81B62ECc1cb5D94c01887f5FD7") as `0x${string}`;
+/** Written by `npm run export:web` after a deploy. The factory makes and sets up each vault in one call. */
+export const FACTORY = (process.env.NEXT_PUBLIC_FACTORY ?? contracts.factory) as `0x${string}`;
+/** Testnet only: mints test USDC and wraps it into a vault with one signature. */
+export const TEST_FUNDS = (process.env.NEXT_PUBLIC_TEST_FUNDS ?? contracts.testFunds) as `0x${string}`;
+export const TEST_FUNDS_ABI = parseAbi(["function add(address wrapper, address to, uint256 amount)"]);

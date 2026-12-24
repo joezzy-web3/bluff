@@ -90,6 +90,8 @@ export function tally(pairs: readonly Pair[]) {
 
 export type ProofRecord = {
   chainId: number;
+  /** The factory that made both vaults. A new one starts a new record; git keeps the old one. */
+  factory?: `0x${string}`;
   /** Two vaults, because an alarm stays on: one only ever gets the real PIN, the other the fake. */
   vaults: { real?: `0x${string}`; fake?: `0x${string}` };
   pairs: Pair[];

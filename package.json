@@ -34,7 +34,6 @@
     "clean": "rimraf ./artifacts ./cache ./coverage ./dist ./ignition/deployments ./*.tsbuildinfo",
     "compile": "hardhat build",
     "deploy:localhost": "hardhat ignition deploy --network localhost ignition/modules/FHECounter.ts",
-    "deploy:bsc-testnet": "hardhat ignition deploy --network bscTestnet ignition/modules/BluffVault.ts --parameters ignition/parameters/bscTestnet.json",
     "deploy:factory:bsc-testnet": "hardhat ignition deploy --network bscTestnet ignition/modules/BluffFactory.ts",
     "deploy:sepolia": "hardhat ignition deploy --network sepolia ignition/modules/FHECounter.ts",
     "lint": "npm run lint:ts && npm run prettier:check",
@@ -45,6 +44,7 @@
     "test:coverage": "hardhat test --coverage",
     "verify:sepolia": "hardhat verify --network sepolia",
     "mcp": "tsx mcp/bluff-mcp.ts",
+    "export:web": "node scripts/export-web.mjs",
     "record": "hardhat run scripts/record.ts",
     "bluff-ai:setup": "node scripts/bluff-ai-setup.mjs",
     "bluff-ai:cloudflare": "bash scripts/bluff-ai-cloudflare.sh"

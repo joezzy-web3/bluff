@@ -2,7 +2,7 @@ import { randomInt } from 'node:crypto';
 import fs from 'node:fs';
 
 import { network } from 'hardhat';
-import { formatEther, keccak256, parseAbi, parseEventLogs, toHex } from 'viem';
+import { formatEther, keccak256, parseAbi, toHex, zeroAddress } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
 import { deriveSecret, packLocation, packNote, pinPairProblem } from '../lib/credential.js';
@@ -15,7 +15,12 @@ import { createTestnetFhevm, userDecrypt, withRetry } from '../lib/testnet.js';
 // Signers come from the Hardhat keystore: BSC_TESTNET_PRIVATE_KEY, GUARDIAN_1_KEY, GUARDIAN_2_KEY.
 
 const FILE = 'web/src/data/record.json';
-const FACTORY = '0xaa7556b042745d81B62ECc1cb5D94c01887f5FD7';
+const CONTRACTS = JSON.parse(fs.readFileSync('web/src/data/contracts.json', 'utf8')) as Record<
+  'factory' | 'testFunds',
+  `0x${string}`
+>;
+const FACTORY = CONTRACTS.factory;
+if (/^0x0+$/u.test(FACTORY)) throw new Error('no factory yet: deploy it, then run npm run export:web');
 const TOKEN = '0xbD875FBC6048461f703691793049Da082CeF9e78'; // Zama's cUSDC wrapper on BSC testnet
 const NOBODY = '0x000000000000000000000000000000000000dEaD';
 const UNIT = 10n ** 6n;
@@ -63,7 +68,11 @@ function demoPins(): Record<Kind, string> {
   return pins;
 }
 
-const record = JSON.parse(fs.readFileSync(FILE, 'utf8')) as ProofRecord;
+let record = JSON.parse(fs.readFileSync(FILE, 'utf8')) as ProofRecord;
+if (record.factory !== FACTORY) {
+  console.log('New factory: starting a new record.');
+  record = { chainId: record.chainId, factory: FACTORY, vaults: {}, pairs: [], unrecorded: 0 };
+}
 if (record.chainId !== chainId) throw new Error(`the record is for chain ${String(record.chainId)}`);
 const save = (r: ProofRecord) => {
   fs.writeFileSync(`${FILE}.tmp`, `${JSON.stringify(r, null, 1)}\n`);
@@ -84,7 +93,7 @@ signers.forEach(([name, s], i) => {
 // Rough gas each account needs for the pairs still to go (two sends, two proposals, two approvals each).
 const left = BigInt(Math.max(0, target - record.pairs.length));
 const gasNeeded = [
-  left * 3_200_000n + (record.vaults.fake === undefined ? 20_000_000n : 0n),
+  left * 3_200_000n + (record.vaults.fake === undefined ? 8_000_000n : 0n),
   left * 600_000n,
   left * 1_000_000n,
 ];
@@ -99,92 +108,66 @@ if (short.length > 0) {
 
 log('connecting to Zama...');
 const fhevm = await createTestnetFhevm(publicClient);
-const encrypt = (vault: `0x${string}`, values: { type: string; value: bigint }[]) =>
-  withRetry('encryption', () =>
-    fhevm.encryptValues({ values, contractAddress: vault, userAddress: owner.account.address }),
-  );
+const encrypt = (vault: `0x${string}`, values: { type: string; value: bigint }[], sender = owner.account.address) =>
+  withRetry('encryption', () => fhevm.encryptValues({ values, contractAddress: vault, userAddress: sender }));
 
-const erc20 = parseAbi([
-  'function mint(address to, uint256 amount)',
-  'function approve(address spender, uint256 amount) returns (bool)',
-]);
-const wrapper = parseAbi([
-  'function wrap(address to, uint256 amount)',
-  'function underlying() view returns (address)',
-  'function confidentialBalanceOf(address) view returns (bytes32)',
-]);
+const balanceAbi = parseAbi(['function confidentialBalanceOf(address) view returns (bytes32)']);
 
+/** One transaction: the vault, both PINs, the limits and the SOS note. */
 async function createVault(): Promise<`0x${string}`> {
   const factory = await viem.getContractAt('BluffFactory', FACTORY);
-  // Guardian 3 and the recovery address are unused seats: their keys are never kept.
-  const seat = () => privateKeyToAccount(generatePrivateKey()).address;
-  const people = [g1.account.address, g2.account.address, seat()];
-  const hash = await factory.write.create(
-    [TOKEN, people, seat(), 86_400n, 3_600n, 7n * 86_400n, [VIEWER.address]],
-    FEES,
-  );
-  const receipt = await mined('create', hash);
-  const [made] = parseEventLogs({ abi: factory.abi, logs: receipt.logs, eventName: 'VaultCreated' });
-  return made.args.vault;
-}
-
-async function setUp(address: `0x${string}`) {
-  const vault = await vaultAt(address);
-  if (!(await vault.read.isSetup())) {
-    log('  setting its PIN and limits');
-    const enc = await encrypt(address, [
-      { type: 'euint256', value: await deriveSecret(pins.real, chainId, address) },
+  const salt = generatePrivateKey(); // any 32 random bytes
+  const vault = await factory.read.vaultOf([owner.account.address, salt]);
+  const enc = await encrypt(
+    vault,
+    [
+      { type: 'euint256', value: await deriveSecret(pins.real, chainId, vault) },
+      { type: 'euint256', value: await deriveSecret(pins.fake, chainId, vault) },
+      { type: 'euint64', value: 84_200_000n }, // the fake PIN's pocket balance
       { type: 'euint64', value: 100n * UNIT },
       { type: 'euint64', value: 500n * UNIT },
-    ]);
-    const [v, x, p] = enc.encryptedValues;
-    await mined('setup', await vault.write.setup([v, enc.inputProof, x, enc.inputProof, p, enc.inputProof], FEES));
-  }
-  if (!(await vault.read.noteSet())) {
-    log('  sealing its SOS note');
-    const enc = await encrypt(
-      address,
-      packNote(NOTE).map((value) => ({ type: 'euint256', value })),
-    );
-    const handles = enc.encryptedValues as unknown as readonly [
-      `0x${string}`,
-      `0x${string}`,
-      `0x${string}`,
-      `0x${string}`,
-    ];
-    const proof = enc.inputProof;
-    await mined('setNote', await vault.write.setNote([handles, [proof, proof, proof, proof]], FEES));
-  }
+      ...packNote(NOTE).map((value) => ({ type: 'euint256', value })),
+    ],
+    FACTORY, // the factory is the one that hands them to the vault
+  );
+  const [verifier, decoyVerifier, pocket, capDay, capWindow, n0, n1, n2, n3] = enc.encryptedValues;
+  // Guardian 3 and the recovery address are unused seats: their keys are never kept.
+  const seat = () => privateKeyToAccount(generatePrivateKey()).address;
+  const config = {
+    token: TOKEN,
+    owner: zeroAddress, // filled in by the factory, like the registry
+    guardians: [g1.account.address, g2.account.address, seat()],
+    recovery: seat(),
+    holdNew: 86_400n,
+    holdSeasoned: 3_600n,
+    seasoning: 7n * 86_400n,
+    contacts: [VIEWER.address],
+    registry: zeroAddress,
+  } as const;
+  const sealed = {
+    verifier,
+    decoyVerifier,
+    pocket,
+    capDay,
+    capWindow,
+    note: [n0, n1, n2, n3],
+    proof: enc.inputProof,
+  } as const;
+  await mined('create', await factory.write.create([config, sealed, salt], FEES));
+  return vault;
+}
+
+async function addMoney(vault: `0x${string}`) {
   const held = await publicClient.readContract({
     address: TOKEN,
-    abi: wrapper,
+    abi: balanceAbi,
     functionName: 'confidentialBalanceOf',
-    args: [address],
+    args: [vault],
   });
-  if (/^0x0+$/u.test(held)) {
-    log('  adding 1,000 test cUSDC');
-    const usdc = await publicClient.readContract({ address: TOKEN, abi: wrapper, functionName: 'underlying' });
-    const amount = 1000n * UNIT;
-    const me = owner.account.address;
-    await mined(
-      'mint',
-      await owner.writeContract({ ...FEES, address: usdc, abi: erc20, functionName: 'mint', args: [me, amount] }),
-    );
-    await mined(
-      'approve',
-      await owner.writeContract({ ...FEES, address: usdc, abi: erc20, functionName: 'approve', args: [TOKEN, amount] }),
-    );
-    await mined(
-      'wrap',
-      await owner.writeContract({
-        ...FEES,
-        address: TOKEN,
-        abi: wrapper,
-        functionName: 'wrap',
-        args: [address, amount],
-      }),
-    );
-  }
+  if (!/^0x0+$/u.test(held)) return;
+  log('  adding 1,000 test cUSDC');
+  const funds = await viem.getContractAt('TestFunds', CONTRACTS.testFunds);
+  await mined('add funds', await funds.write.add([TOKEN, vault, 1000n * UNIT], FEES));
 }
 
 const started = record.pairs.length;
@@ -195,7 +178,7 @@ const run = runRecorder(record, target, {
     log(`${kind} vault: ${existing ?? 'creating'}`);
     const address = existing ?? (await createVault());
     if (existing === undefined) created(address);
-    await setUp(address);
+    await addMoney(address);
     return address;
   },
   hasPending: async (vault) => (await vaultAt(vault)).read.hasPending(),

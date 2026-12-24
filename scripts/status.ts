@@ -24,4 +24,3 @@ console.log(
   '/ seasoning',
   hours(await vault.read.seasoning()),
 );
-console.log('setup done  ', await vault.read.isSetup(), '| note set', await vault.read.noteSet());

@@ -1,25 +1,26 @@
 "use client";
 
-import { Bot, Check, ChevronLeft, Copy, Delete, Lock, MessageSquareWarning, ShieldAlert, Sparkles, Users } from "lucide-react";
+import { Bot, Check, ChevronLeft, Copy, Delete, EyeOff, Lock, MessageSquareWarning, ShieldAlert, Sparkles, Users } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { isAddress, parseEventLogs, type PublicClient } from "viem";
+import { isAddress, parseUnits, type PublicClient, zeroAddress } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 import { line, short } from "@/components/walletUi";
 import { deriveSecret, duressProblem, packNote, pinProblem } from "@/lib/credential";
 import { getFhevm } from "@/lib/fhe";
-import { CHAIN, FACTORY, FEES, TOKEN, VAULT_ABI } from "@/lib/vault";
+import { CHAIN, DECIMALS, FACTORY, FEES, TOKEN } from "@/lib/vault";
 import { useFamilyInvite } from "@/components/FamilyInvite";
 import { useBluffAi } from "@/lib/bluffai/client";
 import { saveVaults, vaultsOf } from "@/lib/vaultList";
 import { FACTORY_ABI } from "@/lib/factoryArtifact";
 
-// Creates a vault from the browser: one call to BluffFactory (owner = this wallet), then setup (encrypted PIN secret and limits), then the
-// encrypted SOS note. The same three steps as the setup script, signed by the connected wallet.
-// One question per screen: real PIN, fake PIN, people, limits, SOS; then the three confirmations.
+// Creates a vault from the browser with one signature. The vault's address is known beforehand, so both
+// PINs, the pocket balance, the limits and the SOS note are encrypted for it here, and BluffFactory
+// makes the vault and hands them over in the same transaction.
+// One question per screen: real PIN, fake PIN and what it shows, people, limits, SOS.
 
-type Step = "real" | "real2" | "fake" | "fake2" | "people" | "rules" | "note" | "run" | "ready";
+type Step = "real" | "real2" | "fake" | "fake2" | "pocket" | "people" | "rules" | "note" | "run" | "ready";
 type Wallet = {
   writeContract: (args: never) => Promise<`0x${string}`>;
   signMessage: (args: never) => Promise<`0x${string}`>;
@@ -116,7 +117,7 @@ function SetupFrame({
                 <span className="size-11" />
               )}
               {step && (
-                <div className="mr-9 grid flex-1 grid-cols-5 gap-1.5" aria-label={`Step ${step} of 5`}>
+                <div className="mr-9 grid flex-1 grid-cols-5 gap-1.5" role="img" aria-label={`Step ${step} of 5`}>
                   {[1, 2, 3, 4, 5].map((i) => (
                     <span key={i} className={`h-1 rounded-full ${i <= step ? "bg-chalk" : "bg-chalk/15"}`} />
                   ))}
@@ -233,6 +234,7 @@ function PinPad({ value, onChange, error }: { value: string; onChange: (v: strin
 
 const TAGS = ["Check my home", "I'm at work", "Call my family", "Track my phone"];
 const DAY_PICKS = [50, 100, 250];
+const POCKET_PICKS = ["37.50", "84.20", "142.75"]; // odd amounts: a round one looks made up
 
 export function CreateVault({
   owner,
@@ -266,10 +268,12 @@ export function CreateVault({
   const [real2, setReal2] = useState("");
   const [duress, setDuress] = useState("");
   const [duress2, setDuress2] = useState("");
+  const [pocket, setPocket] = useState(POCKET_PICKS[1]);
+  const [customPocket, setCustomPocket] = useState(false);
   const [pinError, setPinError] = useState<string>();
   const [note, setNote] = useState("I'm being forced to pay. Call the police.");
   const [name, setName] = useState("My wallet");
-  const [done, setDone] = useState(0); // steps finished: 0..3
+  const [done, setDone] = useState(0); // steps finished: 0..2
   const [running, setRunning] = useState(false);
   const [vaultAddr, setVaultAddr] = useState<`0x${string}`>();
   const invite = useFamilyInvite(vaultAddr, owner, walletClient);
@@ -296,6 +300,8 @@ export function CreateVault({
     if (s < 1 || s > 90) return "An address becomes known after 1 to 90 days.";
     return undefined;
   })();
+
+  const pocketOk = /^\d{1,9}(\.\d{1,2})?$/u.test(pocket) && Number(pocket) > 0;
 
   const noteBytes = new TextEncoder().encode(note).length;
   const noteOk = note.trim().length > 0 && noteBytes <= 128 && name.length > 0;
@@ -347,97 +353,82 @@ export function CreateVault({
       setDuress2(v);
       if (v.length === 6) {
         if (v !== duress) return later(() => (setPinError("Doesn't match. Try again."), setDuress2("")));
-        later(() => setStep("people"));
+        later(() => setStep("pocket"));
       }
     }
   };
 
-  /* ---- the three transactions ---- */
+  /* ---- one transaction ---- */
   const run = async () => {
     setStep("run");
     setRunning(true);
+    setDone(0);
     try {
       const [g1, g2, g3, contact, recovery] = roles as `0x${string}`[];
       const hours = (h: string) => BigInt(num(h) * 3600);
-      let vault = vaultAddr;
-      if (!vault) {
-        // A small create() call instead of a 22.6 KB deploy, so email and phone wallets can sign it.
-        const createHash = await walletClient.writeContract({
-          address: FACTORY,
-          abi: FACTORY_ABI,
-          functionName: "create",
-          args: [
-            TOKEN,
-            [g1, g2, g3],
-            recovery,
-            hours(holdNewH),
-            hours(holdKnownH),
-            BigInt(num(seasonDays) * 86_400),
-            useAi ? [contact, ai!.contact!] : [contact],
-          ],
-          chain: CHAIN,
-          ...FEES,
-        } as never);
-        const receipt = await publicClient.waitForTransactionReceipt({ hash: createHash });
-        if (receipt.status !== "success") throw new Error("The vault wasn't created");
-        const [made] = parseEventLogs({ abi: FACTORY_ABI, logs: receipt.logs, eventName: "VaultCreated" });
-        vault = made?.args.vault;
-        if (!vault) throw new Error("The vault wasn't created");
-        if (helperKeys) saveHelpers(vault, helperKeys);
-        setVaultAddr(vault);
-        setDone(1);
-      }
-
-      const fhevm = await getFhevm(publicClient);
-      if (done < 2) {
-        const secret = await deriveSecret(real, CHAIN.id, vault);
-        const enc = await fhevm.encryptValues({
-          values: [
-            { type: "euint256", value: secret },
-            { type: "euint64", value: BigInt(num(capDay)) * 1_000_000n },
-            { type: "euint64", value: BigInt(num(capWindow)) * 1_000_000n },
-          ],
-          contractAddress: vault,
-          userAddress: owner,
-        });
-        const [v, x, p] = enc.encryptedValues as unknown as `0x${string}`[];
-        const proof = enc.inputProof as unknown as `0x${string}`;
-        const setupHash = await walletClient.writeContract({
-          address: vault,
-          abi: VAULT_ABI_SETUP,
-          functionName: "setup",
-          args: [v, proof, x, proof, p, proof],
-          chain: CHAIN,
-          ...FEES,
-        } as never);
-        await publicClient.waitForTransactionReceipt({ hash: setupHash });
-        setReal("");
-        setReal2("");
-        setDuress("");
-        setDuress2("");
-        setDone(2);
-      }
-
-      const encNote = await fhevm.encryptValues({
-        values: packNote(note).map((value) => ({ type: "euint256" as const, value })),
-        contractAddress: vault,
-        userAddress: owner,
+      const usd = (v: string) => parseUnits(v, DECIMALS);
+      const salt = generatePrivateKey(); // any 32 random bytes
+      const vault = await publicClient.readContract({
+        address: FACTORY,
+        abi: FACTORY_ABI,
+        functionName: "vaultOf",
+        args: [owner, salt],
       });
-      const handles = encNote.encryptedValues as unknown as `0x${string}`[];
-      const nproof = encNote.inputProof as unknown as `0x${string}`;
-      const noteHash = await walletClient.writeContract({
-        address: vault,
-        abi: VAULT_ABI_SETUP,
-        functionName: "setNote",
-        args: [handles, [nproof, nproof, nproof, nproof]],
+      const fhevm = await getFhevm(publicClient);
+      const enc = await fhevm.encryptValues({
+        values: [
+          { type: "euint256", value: await deriveSecret(real, CHAIN.id, vault) },
+          { type: "euint256", value: await deriveSecret(duress, CHAIN.id, vault) },
+          { type: "euint64", value: usd(pocket) },
+          { type: "euint64", value: usd(capDay) },
+          { type: "euint64", value: usd(capWindow) },
+          ...packNote(note).map((value) => ({ type: "euint256" as const, value })),
+        ],
+        contractAddress: vault,
+        userAddress: FACTORY, // the factory is the one that hands them to the vault
+      });
+      const [verifier, decoyVerifier, pocketIn, capDayIn, capWindowIn, ...words] =
+        enc.encryptedValues as unknown as `0x${string}`[];
+      setDone(1);
+
+      const hash = await walletClient.writeContract({
+        address: FACTORY,
+        abi: FACTORY_ABI,
+        functionName: "create",
+        args: [
+          {
+            token: TOKEN,
+            owner: zeroAddress, // filled in by the factory, like the registry
+            guardians: [g1, g2, g3],
+            recovery,
+            holdNew: hours(holdNewH),
+            holdSeasoned: hours(holdKnownH),
+            seasoning: BigInt(num(seasonDays) * 86_400),
+            contacts: useAi ? [contact, ai!.contact!] : [contact],
+            registry: zeroAddress,
+          },
+          {
+            verifier,
+            decoyVerifier,
+            pocket: pocketIn,
+            capDay: capDayIn,
+            capWindow: capWindowIn,
+            note: words,
+            proof: enc.inputProof,
+          },
+          salt,
+        ],
         chain: CHAIN,
         ...FEES,
       } as never);
-      await publicClient.waitForTransactionReceipt({ hash: noteHash });
-      setDone(3);
-      const made = vault;
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+      if (receipt.status !== "success") throw new Error("The wallet wasn't created");
+      if (helperKeys) saveHelpers(vault, helperKeys);
+      for (const clear of [setReal, setReal2, setDuress, setDuress2]) clear("");
+      setVaultAddr(vault);
+      setDone(2);
       // Keep it in this device's list now, so leaving the ready screen loses nothing.
-      saveVaults(owner, [...vaultsOf(owner).filter((x) => x.address.toLowerCase() !== made.toLowerCase()), { address: made, name }]);
+      saveVaults(owner, [...vaultsOf(owner).filter((x) => x.address.toLowerCase() !== vault.toLowerCase()), { address: vault, name }]);
       setStep("ready");
     } catch (e) {
       console.error("[create]", e);
@@ -495,6 +486,68 @@ export function CreateVault({
     );
   }
 
+  if (step === "pocket") {
+    const pick = (on: boolean) =>
+      `h-11 rounded-full border-[1.5px] text-[15px] font-semibold ${
+        on ? "border-gold bg-gold text-void" : "border-chalk/15 hover:border-chalk/35"
+      }`;
+    return (
+      <SetupFrame onBack={() => (setDuress(""), setDuress2(""), go("fake")())} step={2} tint="alarm">
+        <Title
+          icon={
+            <Badge color="bg-gold" dot>
+              <EyeOff className="size-6" />
+            </Badge>
+          }
+          title="What should it show?"
+          sub="If someone makes you open your balance, your fake PIN shows this instead."
+        />
+        <div className="flex flex-col items-center gap-1 pt-9">
+          <span className="font-card text-[64px] leading-none font-bold tracking-tight text-gold">{pocket || "0"}</span>
+          <span className="font-mono text-[13px] text-dim">cUSDC, with the fake PIN</span>
+        </div>
+        <div className="grid grid-cols-4 gap-2 pt-8">
+          {POCKET_PICKS.map((v) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => (setCustomPocket(false), setPocket(v))}
+              aria-pressed={!customPocket && pocket === v}
+              className={pick(!customPocket && pocket === v)}
+            >
+              {v}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setCustomPocket(true)}
+            aria-pressed={customPocket}
+            className={pick(customPocket)}
+          >
+            Custom
+          </button>
+        </div>
+        {customPocket && (
+          <div className="pt-4">
+            <Field
+              label="Amount"
+              value={pocket}
+              onChange={setPocket}
+              inputMode="decimal"
+              error={pocketOk ? undefined : "Use an amount like 84.20"}
+            />
+          </div>
+        )}
+        <p className="pt-5 text-center text-sm text-dim">Small, but believable.</p>
+        <div className="mt-auto pt-6">
+          <GoldButton onClick={go("people")} disabled={!pocketOk}>
+            Next
+          </GoldButton>
+        </div>
+      </SetupFrame>
+    );
+  }
+
   if (step === "people") {
     const option = (w: "demo" | "own", icon: React.ReactNode, title: string, sub: string) => (
       <button
@@ -519,7 +572,7 @@ export function CreateVault({
       </button>
     );
     return (
-      <SetupFrame onBack={() => (setDuress(""), setDuress2(""), go("fake")())} step={3}>
+      <SetupFrame onBack={go("pocket")} step={3}>
         <div className="relative mx-auto mt-6 h-[110px] w-[200px]" aria-hidden="true">
           <span className="absolute top-1 left-[76px] h-[64px] w-[46px] rotate-6 rounded-[9px] bg-gold" />
           {[
@@ -805,7 +858,7 @@ export function CreateVault({
     );
   }
 
-  const items = ["Create your vault", "Lock in both PINs", "Seal your SOS"];
+  const items = ["Seal your secrets", "Create your wallet"];
   return (
     <SetupFrame>
       <div className="flex flex-1 items-center justify-center pt-6" aria-hidden="true">
@@ -820,7 +873,7 @@ export function CreateVault({
       <div className="flex flex-col items-center gap-2 text-center">
         <h1 className="font-card text-[30px] font-bold">{running ? "Dealing your wallet…" : "Paused"}</h1>
         <p className="text-[15px] text-dim">
-          {running ? "Confirm each step in your wallet app." : "Nothing is lost. Pick up where you stopped."}
+          {running ? "One confirmation in your wallet app." : "Nothing was created. Your answers are still here."}
         </p>
       </div>
       <div className="mt-7 flex flex-col gap-3.5 rounded-[20px] bg-void p-4" role="status">
@@ -841,50 +894,19 @@ export function CreateVault({
               )}
               <span className={`flex-1 ${state === "wait" ? "text-dim" : state === "now" ? "font-semibold" : ""}`}>{label}</span>
               {state === "done" && <span className="font-mono text-xs text-dim">Done</span>}
-              {state === "now" && <span className="font-mono text-xs text-gold">{i + 1} / 3</span>}
+              {state === "now" && <span className="font-mono text-xs text-gold">{i + 1} / 2</span>}
             </div>
           );
         })}
       </div>
-      {!running && done < 3 && (
+      {!running && done < 2 && (
         <div className="flex flex-col gap-2.5 pt-5">
           <GoldButton onClick={run}>Try again</GoldButton>
-          {done === 0 && (
-            <button type="button" onClick={go("note")} className="h-12 text-sm text-dim hover:text-chalk">
-              Back
-            </button>
-          )}
+          <button type="button" onClick={go("note")} className="h-12 text-sm text-dim hover:text-chalk">
+            Back
+          </button>
         </div>
       )}
     </SetupFrame>
   );
 }
-
-/** setup and setNote, typed loosely: their inputs are encrypted handles and proofs. */
-const VAULT_ABI_SETUP = [
-  ...VAULT_ABI,
-  {
-    type: "function",
-    name: "setup",
-    stateMutability: "nonpayable",
-    inputs: [
-      { name: "encVerifier", type: "bytes32" },
-      { name: "verifierProof", type: "bytes" },
-      { name: "encCapDay", type: "bytes32" },
-      { name: "capDayProof", type: "bytes" },
-      { name: "encCapWindow", type: "bytes32" },
-      { name: "capWindowProof", type: "bytes" },
-    ],
-    outputs: [],
-  },
-  {
-    type: "function",
-    name: "setNote",
-    stateMutability: "nonpayable",
-    inputs: [
-      { name: "encWords", type: "bytes32[4]" },
-      { name: "proofs", type: "bytes[4]" },
-    ],
-    outputs: [],
-  },
-] as const;

@@ -36,7 +36,13 @@ if (!existsSync(FILE)) {
     BLUFF_AI_CRON_SECRET: hex(24),
     BLUFF_AI_WEBHOOK_SECRET: hex(24),
   };
-  writeFileSync(FILE, Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\n') + '\n', { mode: 0o600 });
+  writeFileSync(
+    FILE,
+    Object.entries(env)
+      .map(([k, v]) => `${k}=${v}`)
+      .join('\n') + '\n',
+    { mode: 0o600 },
+  );
   chmodSync(FILE, 0o600);
   console.log(`Created ${FILE} (only you can read it).`);
 }
@@ -51,6 +57,8 @@ if (process.argv[2] === 'vercel') {
   console.log(`grep '^BLUFF_AI_CRON_SECRET=' ~/.bluff-ai.env | cut -d= -f2- | gh secret set BLUFF_AI_CRON_SECRET`);
 } else {
   console.log('Public addresses (safe to share):');
-  console.log(`  Bluff AI guardian: ${privateKeyToAccount(env.BLUFF_AI_GUARDIAN_KEY).address}  <- send it a little tBNB for gas`);
+  console.log(
+    `  Bluff AI guardian: ${privateKeyToAccount(env.BLUFF_AI_GUARDIAN_KEY).address}  <- send it a little tBNB for gas`,
+  );
   console.log(`  Bluff AI contact:  ${privateKeyToAccount(env.BLUFF_AI_CONTACT_KEY).address}`);
 }

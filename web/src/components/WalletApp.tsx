@@ -22,7 +22,8 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { formatUnits, isAddress, parseUnits, type PublicClient } from "viem";
+import { formatUnits, isAddress, parseEventLogs, parseUnits, type PublicClient } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import {
   useAccount,
   useBalance,
@@ -42,33 +43,32 @@ import { Button, Frame, line, Pill, Row, short, SubHeader } from "@/components/w
 import { pingBluffAi } from "@/lib/bluffai/client";
 import { currentLocation, deriveSecret, PIN_DIGITS } from "@/lib/credential";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
-import { ACL, ACL_ABI, CHAIN, DECIMALS, ERC20_ABI, FEES, REGISTRY_ABI, TOKEN_ABI, VAULT as DEFAULT_VAULT, VAULT_ABI } from "@/lib/vault";
+import { CHAIN, DECIMALS, FEES, REGISTRY_ABI, TEST_FUNDS, TEST_FUNDS_ABI, VAULT as DEFAULT_VAULT, VAULT_ABI } from "@/lib/vault";
 import { activeOf, saveActive, saveVaults, type SavedVault, vaultsOf } from "@/lib/vaultList";
 
 // This screen is what an attacker watches over your shoulder. It looks like an ordinary wallet,
 // never mentions a second PIN, and behaves identically for every PIN typed.
 // Layout patterns (balance reveal, action row, add-funds panel, review step) follow Senza (MIT).
 
-type Screen = "home" | "add" | "amount" | "review" | "pin" | "sending" | "sent" | "activity" | "detail" | "settings" | "create" | "import";
+type Screen = "home" | "peek" | "peeking" | "add" | "amount" | "review" | "pin" | "sending" | "sent" | "activity" | "detail" | "settings" | "create" | "import";
 
 const EXPLORER = "https://testnet.bscscan.com";
-const ZERO_HANDLE = /^0x0*$/u;
 
 function useVault(vault: `0x${string}`) {
   const { data, refetch, isLoading } = useReadContracts({
     contracts: (
-      ["owner", "isSetup", "noteSet", "hasPending", "pendingTo", "releaseAt", "token", "registry"] as const
+      ["owner", "isSetup", "hasPending", "pendingTo", "releaseAt", "token", "registry"] as const
     ).map((fn) => ({ address: vault, abi: VAULT_ABI, functionName: fn, chainId: CHAIN.id })),
     query: { refetchInterval: 15_000 },
   });
-  const [owner, isSetup, noteSet, hasPending, pendingTo, releaseAt, token, registry] = (data ?? []).map(
+  const [owner, isSetup, hasPending, pendingTo, releaseAt, token, registry] = (data ?? []).map(
     (r) => r.result,
   );
   return {
     loading: isLoading,
     refetch,
     owner: owner as `0x${string}` | undefined,
-    ready: Boolean(isSetup) && Boolean(noteSet),
+    older: isSetup !== undefined, // made before v0.7: it sends, but can't show a balance
     hasPending: Boolean(hasPending),
     pendingTo: pendingTo as `0x${string}` | undefined,
     releaseAt: releaseAt === undefined ? undefined : Number(releaseAt as bigint),
@@ -183,6 +183,12 @@ function Coin({ confidential = false, size = 36 }: { confidential?: boolean; siz
   );
 }
 
+/** Two decimals at least, so every balance reads the same way: 84.20, not 84.2. */
+function money(v: bigint) {
+  const [whole, cents = ""] = formatUnits(v, DECIMALS).split(".");
+  return `${whole}.${cents.padEnd(2, "0")}`;
+}
+
 function PinPad({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const press = useCallback(
     (k: string) => {
@@ -203,7 +209,7 @@ function PinPad({ value, onChange }: { value: string; onChange: (v: string) => v
   }, [press]);
   return (
     <div className="flex flex-1 flex-col gap-6">
-      <div className="flex justify-center gap-3.5 py-2" aria-label={`${value.length} of ${PIN_DIGITS} digits entered`}>
+      <div className="flex justify-center gap-3.5 py-2" role="status" aria-label={`${value.length} of ${PIN_DIGITS} digits entered`}>
         {Array.from({ length: PIN_DIGITS }, (_, i) => (
           <span
             key={i}
@@ -362,27 +368,19 @@ export function WalletApp() {
   const openSend = () => (vault.hasPending ? toast("Network busy, try again later") : setScreen("amount"));
   const pc = publicClient as PublicClient | undefined;
 
-  // Load this account's vaults from the device; adopt the default vault if this account owns it.
+  // Load this account's vaults from the device.
   useEffect(() => {
-    if (!address || !pc) return;
-    let list = vaultsOf(address);
-    const finish = () => {
-      setVaults(list);
+    if (!address) return;
+    const t = setTimeout(() => {
+      const list = vaultsOf(address);
       const saved = activeOf(address);
+      setVaults(list);
       setActive(list.find((v) => v.address === saved)?.address ?? list[0]?.address);
       setBalance(undefined);
       setLoadedFor(address);
-    };
-    pc.readContract({ address: DEFAULT_VAULT, abi: VAULT_ABI, functionName: "owner" })
-      .then((owner) => {
-        if (owner.toLowerCase() === address.toLowerCase() && !list.some((v) => v.address === DEFAULT_VAULT)) {
-          list = [{ address: DEFAULT_VAULT, name: "Main wallet" }, ...list];
-          saveVaults(address, list);
-        }
-      })
-      .catch(() => undefined)
-      .finally(finish);
-  }, [address, pc]);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [address]);
 
   const switchVault = (v: `0x${string}`) => {
     if (!address) return;
@@ -436,108 +434,82 @@ export function WalletApp() {
     return msg.slice(0, 140);
   };
 
-  /** Decrypts the vault balance for the owner. Asks the vault for a fresh grant only when needed. */
+  /** The eye button. Showing asks for a PIN every time; hiding doesn't. */
+  const toggleBalance = () => {
+    if (balance !== undefined) return setBalance(undefined);
+    if (vault.older) return toast("This is an older wallet. Make a new one in Settings.");
+    setPin("");
+    setPhrase("");
+    setScreen("peek");
+  };
+
+  /**
+   * Asks the vault what to show for this PIN. The app never learns which PIN it was: the contract picks
+   * the answer inside the encryption, and only a key made here, for this one look, can open it.
+   */
   const reveal = async () => {
-    if (!pc || !walletClient || !vault.token) return;
-    if (balance !== undefined) {
-      setBalance(undefined);
-      return;
-    }
-    setBusy(true);
+    if (!pc || !walletClient || !address) return;
+    setScreen("peeking");
     try {
-      const handle = await pc.readContract({
-        address: vault.token,
-        abi: TOKEN_ABI,
-        functionName: "confidentialBalanceOf",
-        args: [vaultAddr],
-      });
-      if (ZERO_HANDLE.test(handle)) {
-        setBalance(0n);
-        return;
-      }
+      setProgress("Checking");
+      const secret = await deriveSecret(credential, CHAIN.id, vaultAddr);
+      setPin("");
+      setPhrase("");
       const fhevm = await getFhevm(pc);
-      // Ask the vault to share the balance only if the owner has no grant on this exact handle yet.
-      const allowed = await pc.readContract({
-        address: ACL,
-        abi: ACL_ABI,
-        functionName: "persistAllowed",
-        args: [handle, address!],
+      const enc = await fhevm.encryptValues({
+        values: [{ type: "euint256", value: secret }],
+        contractAddress: vaultAddr,
+        userAddress: address,
       });
-      let waitMs = 15_000;
-      if (!allowed) {
-        setProgress("Allow in your wallet");
-        const hash = await walletClient.writeContract({
-          address: vaultAddr,
-          abi: VAULT_ABI,
-          functionName: "shareBalance",
-          chain: CHAIN,
-          ...FEES,
-        });
-        await pc.waitForTransactionReceipt({ hash });
-        waitMs = 90_000; // a fresh grant takes a moment to reach Zama's gateway
-      }
+      const [s] = enc.encryptedValues as unknown as `0x${string}`[];
+      const reader = privateKeyToAccount(generatePrivateKey());
+      setProgress("Confirm in your wallet");
+      const hash = await walletClient.writeContract({
+        address: vaultAddr,
+        abi: VAULT_ABI,
+        functionName: "peek",
+        args: [s, enc.inputProof as unknown as `0x${string}`, reader.address],
+        chain: CHAIN,
+        ...FEES,
+      });
       setProgress("Decrypting");
-      const [value] = await userDecrypt(fhevm, [handle], vault.token, walletClient as never, { waitMs });
+      const receipt = await pc.waitForTransactionReceipt({ hash });
+      const [log] = parseEventLogs({ abi: VAULT_ABI, logs: receipt.logs, eventName: "Peeked" });
+      if (!log) throw new Error("Couldn't show the balance");
+      const signer = {
+        account: { address: reader.address },
+        signTypedData: (d: never) => reader.signTypedData(d),
+      };
+      // A fresh answer takes a moment to reach Zama's gateway.
+      const [value] = await userDecrypt(fhevm, [log.args.shown], vaultAddr, signer, { waitMs: 90_000 });
       setBalance(BigInt(value as bigint));
+      setScreen("home");
     } catch (e) {
       console.error("[reveal]", e);
-      toast.error(errorText(e, "Couldn't reveal the balance"));
+      toast.error(errorText(e, "Couldn't show the balance"));
+      setScreen("home");
     } finally {
-      setBusy(false);
       setProgress("");
     }
   };
 
-  /** Mints test USDC, approves the wrapper, and wraps it straight into the vault as cUSDC. */
+  /** Test money, minted and wrapped straight into the vault by the TestFunds helper: one signature. */
   const addFunds = async () => {
-    if (!pc || !walletClient || !address || !vault.token) return;
-    const token = vault.token;
+    if (!pc || !walletClient || !vault.token) return;
     setBusy(true);
     try {
-      const value = parseUnits(addAmount, DECIMALS);
-      const usdc = await pc.readContract({ address: token, abi: TOKEN_ABI, functionName: "underlying" });
-      const steps: [string, () => Promise<`0x${string}`>][] = [
-        [
-          "1/3 Getting test USDC",
-          () =>
-            walletClient.writeContract({
-              address: usdc,
-              abi: ERC20_ABI,
-              functionName: "mint",
-              args: [address, value],
-              chain: CHAIN,
-              ...FEES,
-            }),
-        ],
-        [
-          "2/3 Approving",
-          () =>
-            walletClient.writeContract({
-              address: usdc,
-              abi: ERC20_ABI,
-              functionName: "approve",
-              args: [token, value],
-              chain: CHAIN,
-              ...FEES,
-            }),
-        ],
-        [
-          "3/3 Adding to your wallet",
-          () =>
-            walletClient.writeContract({
-              address: token,
-              abi: TOKEN_ABI,
-              functionName: "wrap",
-              args: [vaultAddr, value],
-              chain: CHAIN,
-              ...FEES,
-            }),
-        ],
-      ];
-      for (const [label, run] of steps) {
-        setProgress(label);
-        await pc.waitForTransactionReceipt({ hash: await run() });
-      }
+      setProgress("Confirm in your wallet");
+      const hash = await walletClient.writeContract({
+        address: TEST_FUNDS,
+        abi: TEST_FUNDS_ABI,
+        functionName: "add",
+        args: [vault.token, vaultAddr, parseUnits(addAmount, DECIMALS)],
+        chain: CHAIN,
+        ...FEES,
+      });
+      setProgress("Adding");
+      const receipt = await pc.waitForTransactionReceipt({ hash });
+      if (receipt.status !== "success") throw new Error("Couldn't add funds");
       setBalance(undefined);
       toast.success(`Added ${addAmount} cUSDC`);
       setScreen("home");
@@ -718,12 +690,12 @@ export function WalletApp() {
       if (!isAddress(importAddr)) return toast.error("That isn't an address");
       setBusy(true);
       try {
-        const [owner, isSetup] = await Promise.all([
+        const [owner, older] = await Promise.all([
           pc.readContract({ address: importAddr, abi: VAULT_ABI, functionName: "owner" }),
-          pc.readContract({ address: importAddr, abi: VAULT_ABI, functionName: "isSetup" }),
+          pc.readContract({ address: importAddr, abi: VAULT_ABI, functionName: "isSetup" }).catch(() => false),
         ]);
         if (owner.toLowerCase() !== address.toLowerCase()) return toast.error("This wallet isn't yours");
-        if (!isSetup) return toast.error("This wallet isn't set up yet");
+        if (older) return toast.error("That wallet is from an older version. Make a new one instead.");
         addVault(importAddr, importName || "My wallet");
         setImportAddr("");
         toast.success("Wallet added");
@@ -792,16 +764,59 @@ export function WalletApp() {
       </>,
       "Wrong wallet connected.",
     );
-  if (!vault.ready)
-    return gate(<p className="text-center font-mono text-sm text-dim">Setup isn&apos;t finished yet.</p>, "Almost ready.");
-
   const pendingLeft = vault.releaseAt === undefined ? 0 : vault.releaseAt - Math.floor(now / 1000);
 
   const nav = (active: Tab) => (
     <BottomNav active={active} onGo={(t) => (t === "amount" ? openSend() : setScreen(t))} />
   );
 
+  // The same keypad for looking and for sending.
+  const credentialEntry = usePhrase ? (
+    <input
+      type="password"
+      autoComplete="off"
+      autoFocus
+      value={phrase}
+      onChange={(e) => setPhrase(e.target.value)}
+      placeholder="six words"
+      className={`rounded-2xl border-[1.5px] ${line} bg-transparent px-4 py-4 font-mono outline-none focus:border-chalk/60`}
+    />
+  ) : (
+    <PinPad value={pin} onChange={setPin} />
+  );
+  const credentialSwitch = (
+    <button
+      type="button"
+      onClick={() => {
+        setUsePhrase((p) => !p);
+        setPin("");
+        setPhrase("");
+      }}
+      className="self-center font-mono text-xs text-dim hover:text-chalk"
+    >
+      {usePhrase ? "Use PIN instead" : "Use phrase instead"}
+    </button>
+  );
+
   /* ---- Screens ---- */
+  if (screen === "peek") {
+    return (
+      <Frame header={<SubHeader title="Balance" onBack={() => setScreen("home")} />}>
+        <div className="flex flex-col items-center gap-5 pt-1">
+          <span className="text-sm text-dim">{activeName}</span>
+          <span className="text-xl font-semibold">{usePhrase ? "Enter your phrase" : "Enter PIN"}</span>
+        </div>
+        {credentialEntry}
+        <div className="mt-auto flex flex-col gap-3">
+          <Button onClick={() => void reveal()} disabled={!credentialOk}>
+            Show balance
+          </Button>
+          {credentialSwitch}
+        </div>
+      </Frame>
+    );
+  }
+
   if (screen === "add") {
     return (
       <Frame header={<SubHeader title="Add funds" onBack={busy ? undefined : () => setScreen("home")} />}>
@@ -842,7 +857,7 @@ export function WalletApp() {
         </div>
         <div className="flex flex-col">
           <Row k="Rate" v="1 USDC = 1 cUSDC" />
-          <Row k="Steps" v="Mint · Approve · Wrap" sub="3 confirmations" />
+          <Row k="Network fee" v="≈ 0.0001 tBNB" sub="1 confirmation" />
         </div>
         <div className="mt-auto">
           <Button onClick={addFunds} disabled={busy || !(Number(addAmount) > 0)}>
@@ -901,10 +916,10 @@ export function WalletApp() {
               <span>Balance hidden</span>
             ) : (
               <span>
-                {formatUnits(balance, DECIMALS)} available{" "}
+                {money(balance)} available{" "}
                 <button
                   type="button"
-                  onClick={() => setAmount(formatUnits(balance, DECIMALS))}
+                  onClick={() => setAmount(money(balance))}
                   className="font-semibold text-teal hover:text-chalk"
                 >
                   Max
@@ -933,7 +948,7 @@ export function WalletApp() {
           <Row k="To" v={short(to)} />
           <Row k="Amount on-chain" v="Encrypted" />
           <Row k="Network" v="BNB Smart Chain testnet" />
-          <Row k="Network fee" v="≈ 0.0003 tBNB" sub="estimate" />
+          <Row k="Network fee" v="≈ 0.0002 tBNB" sub="estimate" />
         </div>
         <div className="mt-auto flex flex-col gap-2.5">
           <Button onClick={() => setScreen("pin")}>Continue</Button>
@@ -954,42 +969,20 @@ export function WalletApp() {
           </span>
           <span className="text-xl font-semibold">{usePhrase ? "Enter your phrase" : "Enter PIN"}</span>
         </div>
-        {usePhrase ? (
-          <input
-            type="password"
-            autoComplete="off"
-            autoFocus
-            value={phrase}
-            onChange={(e) => setPhrase(e.target.value)}
-            placeholder="six words"
-            className={`rounded-2xl border-[1.5px] ${line} bg-transparent px-4 py-4 font-mono outline-none focus:border-chalk/60`}
-          />
-        ) : (
-          <PinPad value={pin} onChange={setPin} />
-        )}
+        {credentialEntry}
         <div className="mt-auto flex flex-col gap-3">
           <Button onClick={send} disabled={!credentialOk}>
             Send
           </Button>
-          <button
-            type="button"
-            onClick={() => {
-              setUsePhrase((p) => !p);
-              setPin("");
-              setPhrase("");
-            }}
-            className="self-center font-mono text-xs text-dim hover:text-chalk"
-          >
-            {usePhrase ? "Use PIN instead" : "Use phrase instead"}
-          </button>
+          {credentialSwitch}
         </div>
       </Frame>
     );
   }
 
-  if (screen === "sending") {
+  if (screen === "sending" || screen === "peeking") {
     return (
-      <Frame header={<SubHeader title="Sending" />}>
+      <Frame header={<SubHeader title={screen === "sending" ? "Sending" : "Balance"} />}>
         <div className="flex flex-1 flex-col items-center justify-center gap-6 text-center">
           <span
             className="size-10 animate-spin rounded-full border-2 border-chalk/20 border-t-chalk"
@@ -1252,19 +1245,19 @@ export function WalletApp() {
         </div>
         <div className="flex items-center gap-3.5">
           <span
-            className={`text-[44px] leading-none font-semibold ${
-              balance === undefined ? "tracking-[.12em]" : "tracking-[-.03em]"
+            className={`leading-none font-semibold ${
+              balance === undefined ? "text-[30px] leading-[44px] tracking-[.12em]" : "text-[44px] tracking-[-.03em]"
             }`}
           >
-            {balance === undefined ? "●●●●●●" : formatUnits(balance, DECIMALS)}
+            {balance === undefined ? "●●●●●●" : money(balance)}
           </span>
-          <Pill onClick={reveal} title={balance === undefined ? "Reveal balance" : "Hide balance"}>
+          <Pill onClick={toggleBalance} title={balance === undefined ? "Reveal balance" : "Hide balance"}>
             {balance === undefined ? (
               <Eye className="size-[15px]" aria-hidden="true" />
             ) : (
               <EyeOff className="size-[15px]" aria-hidden="true" />
             )}
-            {busy ? `${progress || "…"}` : balance === undefined ? "Reveal" : "Hide"}
+            {balance === undefined ? "Reveal" : "Hide"}
           </Pill>
         </div>
         <span className="font-mono text-xs text-dim">
@@ -1314,7 +1307,7 @@ export function WalletApp() {
           </div>
           <div className="flex flex-col items-end gap-1">
             <span className={balance === undefined ? "tracking-[.1em]" : ""}>
-              {balance === undefined ? "••••" : formatUnits(balance, DECIMALS)}
+              {balance === undefined ? "••••" : money(balance)}
             </span>
             <span className="text-[11px] text-dim">{balance === undefined ? "Hidden" : "cUSDC"}</span>
           </div>
