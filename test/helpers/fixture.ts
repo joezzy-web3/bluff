@@ -128,8 +128,12 @@ export async function createFixture() {
   async function request(vault: Vault, to: `0x${string}`, amount: bigint, secret: bigint, location = LAGOS) {
     const who = { contractAddress: vault.address, userAddress: owner.account.address };
     const a = await fhevm.helpers.encryptUint64({ value: amount, ...who });
-    const s = await fhevm.helpers.encryptUint256({ value: bindSecret(secret, vault.address, 'send', to), ...who });
     const l = await fhevm.helpers.encryptUint64({ value: location, ...who });
+    const beside = { amount: a.externalEuint64, location: l.externalEuint64 };
+    const s = await fhevm.helpers.encryptUint256({
+      value: bindSecret(secret, vault.address, 'send', to, beside),
+      ...who,
+    });
     const hash = await vault.write.request([
       to,
       a.externalEuint64,

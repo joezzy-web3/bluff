@@ -74,3 +74,27 @@ export async function ownerChanges(pc: PublicClient, vault: `0x${string}`, from:
   );
   return found.filter((c) => c !== undefined);
 }
+
+const SET_CAPS = 3;
+export type LimitChange = { id: bigint; approvals: number; mine: boolean };
+
+/** New limits waiting for a second guardian, for `me` to open and approve. */
+export async function limitChanges(pc: PublicClient, vault: `0x${string}`, me: `0x${string}`, from: bigint, to: bigint): Promise<LimitChange[]> {
+  const read = <T>(functionName: string, args: readonly unknown[]) =>
+    pc.readContract({ address: vault, abi: VAULT_ABI, functionName, args } as never) as Promise<T>;
+  const ids = Array.from({ length: Number(to - from) }, (_, i) => from + BigInt(i));
+  const found = await Promise.all(
+    ids.map(async (id) => {
+      const [action, , , approvals, executed] = await read<[number, bigint, bigint, number, boolean, string]>("proposalInfo", [id]);
+      if (action !== SET_CAPS || executed || approvals >= 2) return undefined;
+      const mine = await read<boolean>("approvedBy", [id, me]);
+      if (!mine) {
+        // Old or replaced ones can't be approved any more.
+        const call = { address: vault, abi: VAULT_ABI, functionName: "approve", args: [id], account: me } as const;
+        if (!(await pc.simulateContract(call).then(() => true, () => false))) return undefined;
+      }
+      return { id, approvals, mine };
+    }),
+  );
+  return found.filter((c) => c !== undefined);
+}

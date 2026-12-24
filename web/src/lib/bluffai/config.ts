@@ -28,9 +28,14 @@ export const bluffAi = {
   autoStopAt: Number(process.env.BLUFF_AI_AUTOSTOP_AT ?? "0.75"),
 };
 
-/** On the live site the shared store is required: without it, two servers could act on one alarm at once. */
+/** Off a developer's machine the shared store and its encryption key are required: without them two servers
+ * could act on one alarm at once, and family chat IDs would be stored readable. */
 export const bluffAiReady = () =>
-  Boolean(bluffAi.guardianKey && bluffAi.contactKey && (process.env.VERCEL !== "1" || (bluffAi.storeUrl && bluffAi.storeToken)));
+  Boolean(
+    bluffAi.guardianKey &&
+      bluffAi.contactKey &&
+      (process.env.NODE_ENV !== "production" || (bluffAi.storeUrl && bluffAi.storeToken && bluffAi.storeKey)),
+  );
 
 /** Compares a secret without leaking, through timing, how much of a guess was right. */
 export function sameSecret(given: string | null, secret: string | undefined): boolean {

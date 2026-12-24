@@ -35,17 +35,20 @@ void describe('BluffVault audit fixes (v0.5)', async function () {
     const who = { contractAddress: vault.address, userAddress: owner.account.address };
     return {
       u64: (value: bigint) => fhevm.helpers.encryptUint64({ value, ...who }),
-      u256: (value: bigint) =>
-        fhevm.helpers.encryptUint256({ value: bindSecret(value, vault.address, 'send', bob.account.address), ...who }),
+      u256: (value: bigint) => fhevm.helpers.encryptUint256({ value, ...who }),
     };
   }
 
   void it('[critical] a used secret or location ciphertext can never be submitted again', async function () {
     const { vault } = await deployFunded();
     const enc = encFor(vault);
-    const s = await enc.u256(REAL);
-    const send = async (secret: typeof s, loc: Awaited<ReturnType<typeof enc.u64>>) => {
-      const a = await enc.u64(1n);
+    type Money = Awaited<ReturnType<typeof enc.u64>>;
+    const pin = async (a: Money, loc: Money) => {
+      const beside = { amount: a.externalEuint64, location: loc.externalEuint64 };
+      return enc.u256(bindSecret(REAL, vault.address, 'send', bob.account.address, beside));
+    };
+    const a = await enc.u64(1n); // an amount may be reused; a PIN or a location may not
+    const send = async (secret: Awaited<ReturnType<typeof pin>>, loc: Money) => {
       return vault.write.request([
         bob.account.address,
         a.externalEuint64,
@@ -57,16 +60,18 @@ void describe('BluffVault audit fixes (v0.5)', async function () {
       ]);
     };
     const loc = await enc.u64(0n);
+    const s = await pin(a, loc);
     await send(s, loc);
     await wait(48 * 3600);
     await vault.write.release();
     await assert.rejects(send(s, await enc.u64(0n)), /ReplayedInput/); // stolen key replays the real phrase
-    await assert.rejects(send(await enc.u256(REAL), loc), /ReplayedInput/); // replayed location
+    await assert.rejects(send(await pin(a, loc), loc), /ReplayedInput/); // replayed location
     await assert.rejects(
       vault.write.proposeCredential([s.externalEuint256, s.externalEuint256, s.externalEuint256, s.inputProof]),
       /ReplayedInput/,
     );
-    await send(await enc.u256(REAL), await enc.u64(0n)); // fresh ciphertexts still work
+    const fresh = await enc.u64(0n);
+    await send(await pin(a, fresh), fresh); // fresh ciphertexts still work
     assert.equal(await latchAsGuardian(vault), false);
   });
 

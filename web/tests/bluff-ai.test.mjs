@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { checkVault } from "../src/lib/bluffai/check.ts";
+import { handleMessage, JOIN_WAIT } from "../src/lib/bluffai/join.ts";
 
 const VAULT = "0x4639000000000000000000000000000000007877";
 const HOUR = 3600_000;
@@ -28,7 +29,8 @@ function world(over = {}) {
     claim: async (r, chat) => (calls.claimed.has(`${r}:${chat}`) ? false : (calls.claimed.add(`${r}:${chat}`), true)),
     settle: async (r, chat, sent) => void calls.claimed[sent ? "add" : "delete"](`${r}:${chat}`),
     firstSeen: async () => start,
-    chats: async () => ["111", "222"],
+    members: async () => ["111", "222"].map((chatId) => ({ chatId, from: 0 })),
+    budget: async () => true,
     write: async (a) => `ALERT ${a.vault} ${a.note}`,
     send: async (chat, text) => (calls.sent.push([chat, text]), true),
     now: () => start + HOUR,
@@ -79,13 +81,15 @@ void describe("Bluff AI", () => {
     assert.deepEqual(got, ["111", "222"]);
   });
 
-  void it("tells someone who joins after the alarm went off", async () => {
-    const list = [];
-    const { deps, calls } = world({ chats: async () => [...list] });
-    assert.equal((await checkVault(VAULT, deps)).alerted, undefined);
-    list.push("333");
-    assert.equal((await checkVault(VAULT, deps)).alerted, 1);
-    assert.equal(calls.sent.length, 1);
+  void it("never tells someone who joined after the alarm went off, or who is still waiting", async () => {
+    const start = 1_800_000_000_000;
+    const list = [{ chatId: "111", from: 0 }];
+    const { deps, calls } = world({ members: async () => list });
+    await checkVault(VAULT, deps);
+    list.push({ chatId: "thief", from: start + 1 }); // joined with the owner's phone, just after
+    list.push({ chatId: "later", from: start + 72 * HOUR });
+    await checkVault(VAULT, { ...deps, now: () => start + 100 * HOUR });
+    assert.deepEqual(calls.sent.map((x) => x[0]), ["111"]);
   });
 
   void it("keeps watching a vault when the check itself fails", async () => {
@@ -201,5 +205,67 @@ void describe("Bluff AI", () => {
       assert.equal(calls.sent.length, 2);
       assert.match(calls.sent[0][1], /replace a guardian/u);
     }
+  });
+
+  void it("stops spending gas on a vault that asks too often, and picks it up another day", async () => {
+    let [ids, seen] = [[3n, 4n], 0];
+    const { deps, calls } = world({
+      changes: async () => ({ ids, done: async () => void seen++ }),
+      budget: async () => calls.vetoed.length < 1,
+    });
+    await checkVault(VAULT, deps);
+    assert.deepEqual(calls.vetoed, [3n]);
+    assert.equal(seen, 0);
+  });
+});
+
+void describe("The family list", () => {
+  const DAY = 24 * HOUR;
+  function club(over = {}) {
+    const [list, said, tags] = [[], [], new Map()];
+    let n = 0;
+    const d = {
+      time: 1_800_000_000_000,
+      useInvite: async (c) => (c === "goodcode" ? VAULT : null),
+      createdAt: async () => 1_800_000_000_000 - 90 * DAY,
+      members: async () => [...list],
+      addChat: async (_, m) => void list.push(m),
+      saveTag: async (t, v) => void tags.set(t, v),
+      tagVault: async (t) => tags.get(t) ?? null,
+      removeMember: async (_, t) => list.splice(0, list.length, ...list.filter((m) => m.tag !== t)).length > list.length,
+      send: async (chat, text) => void said.push([chat, text]),
+      newTag: () => `abcdef0${String(++n)}`,
+      now: () => d.time,
+      ...over,
+    };
+    return { d, list, said };
+  }
+
+  void it("trusts people who join on the wallet's first day", async () => {
+    const { d, list, said } = club({ createdAt: async () => 1_800_000_000_000 - HOUR });
+    await handleMessage("mum", "Mum", "/start goodcode", d);
+    assert.equal(list[0].from, d.time);
+    assert.doesNotMatch(said[0][1], /3 days/u);
+  });
+
+  void it("makes later ones wait three days, tells everyone else, and lets them remove a stranger", async () => {
+    const { d, list, said } = club();
+    list.push({ chatId: "mum", from: 0, tag: "aaaaaaaa" });
+    await handleMessage("thief", "Mallory", "/start goodcode", d);
+    assert.equal(list[1].from, d.time + JOIN_WAIT);
+    const told = said.find(([chat]) => chat === "mum")[1];
+    assert.match(told, /Mallory joined/u);
+    await handleMessage("thief", "", "/remove_aaaaaaaa", d); // can't turn it round
+    await handleMessage("nobody", "", `/remove_${list[1].tag}`, d);
+    assert.equal(list.length, 2);
+    await handleMessage("mum", "", told.match(/\/remove_\w+/u)[0], d);
+    assert.deepEqual(list.map((m) => m.chatId), ["mum"]);
+  });
+
+  void it("says the same thing whether or not an alarm is on, and refuses a used-up link", async () => {
+    const { d, list, said } = club();
+    await handleMessage("x", "", "/start oldcode1", d);
+    assert.equal(list.length, 0);
+    assert.match(said[0][1], /fresh invite/u);
   });
 });

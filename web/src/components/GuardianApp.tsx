@@ -5,7 +5,7 @@ import { Copy, LogIn, LogOut, Send } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { isAddress, type PublicClient, parseEventLogs } from "viem";
+import { formatUnits, isAddress, type PublicClient, parseEventLogs } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   useAccount,
@@ -23,9 +23,9 @@ import { openWalletPicker } from "@/components/Providers";
 import { SiteLinks } from "@/components/SiteLinks";
 import { useBluffAiOn } from "@/lib/bluffai/client";
 import { unpackLocation, unpackNote } from "@/lib/credential";
-import { CANCEL, ownerChanges, readStopState, type StopState, untouched } from "@/lib/stop";
+import { CANCEL, limitChanges, ownerChanges, readStopState, type StopState, untouched } from "@/lib/stop";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
-import { CHAIN, FEES, VAULT, VAULT_ABI } from "@/lib/vault";
+import { CHAIN, DECIMALS, FEES, VAULT, VAULT_ABI } from "@/lib/vault";
 import { activeOf, type SavedVault, vaultsOf } from "@/lib/vaultList";
 
 // The guardian watch. Guardians decrypt the alarm only; alert contacts also get the SOS note and
@@ -443,21 +443,57 @@ export function GuardianApp() {
     queryFn: async () => {
       const pc = publicClient as PublicClient;
       const count = await pc.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "proposalCount" });
-      const live = await ownerChanges(pc, vaultAddr, count > 30n ? count - 30n : 0n, count);
-      const mineToo = live.map(({ id }) =>
-        pc.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "vetoedBy", args: [id, me as `0x${string}`] }),
+      const from = count > 30n ? count - 30n : 0n;
+      const [owners, limits] = await Promise.all([
+        ownerChanges(pc, vaultAddr, from, count),
+        limitChanges(pc, vaultAddr, me as `0x${string}`, from, count),
+      ]);
+      const objected = await Promise.all(
+        owners.map(({ id }) =>
+          pc.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "vetoedBy", args: [id, me as `0x${string}`] }),
+        ),
       );
-      const done = await Promise.all(mineToo);
-      return live.map((c, i) => ({ ...c, mine: done[i] }));
+      return { owners: owners.map((c, i) => ({ ...c, mine: objected[i] })), limits };
     },
   });
-  const object = async (id: bigint) => {
+  const family = useQuery({
+    queryKey: ["family", vaultAddr],
+    enabled: isGuardian,
+    queryFn: async () => {
+      const res = await fetch(`/api/bluff-ai/family?vault=${vaultAddr}`);
+      return (res.ok ? await res.json() : {}) as { people?: number; waiting?: number };
+    },
+  }).data;
+
+  /** The limits in a proposal, once this guardian has opened them. */
+  const [opened, setOpened] = useState<Record<string, [string, string]>>({});
+  const openLimits = async (id: bigint) => {
+    if (!publicClient || (!walletClient && !helper)) return;
+    setStopping(true);
+    try {
+      const pc = publicClient as PublicClient;
+      const caps = await pc.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "proposedCaps", args: [id] });
+      const signer = helper
+        ? { account: { address: helper.address }, signTypedData: (d: never) => helper.signTypedData(d) }
+        : walletClient;
+      const values = await userDecrypt(await getFhevm(pc), [...caps], vaultAddr, signer as never);
+      const [day, month] = values.map((v) => formatUnits(BigInt(v as bigint), DECIMALS));
+      setOpened((all) => ({ ...all, [String(id)]: [day, month] }));
+    } catch (e) {
+      const msg = (e as Error).message.split("\n")[0] ?? "Couldn't open them";
+      toast.error(/rejected|denied/iu.test(msg) ? "Signature cancelled" : msg.slice(0, 140));
+    } finally {
+      setStopping(false);
+    }
+  };
+  /** Objects to a guardian change, or approves new limits. */
+  const answer = async (functionName: "veto" | "approve", id: bigint) => {
     if (!publicClient || !walletClient) return;
     setStopping(true);
     try {
-      const hash = await walletClient.writeContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "veto", args: [id], chain: CHAIN, ...FEES });
+      const hash = await walletClient.writeContract({ address: vaultAddr, abi: VAULT_ABI, functionName, args: [id], chain: CHAIN, ...FEES });
       const receipt = await publicClient.waitForTransactionReceipt({ hash });
-      if (receipt.status === "success") toast.success("Your objection is in");
+      if (receipt.status === "success") toast.success(functionName === "veto" ? "Your objection is in" : "Approved. It starts in 72 hours.");
       else toast.error("That didn't go through");
       await changes.refetch();
     } catch (e) {
@@ -662,7 +698,7 @@ export function GuardianApp() {
         )}
       </Hud>
 
-      {(changes.data ?? []).map((c) => (
+      {(changes.data?.owners ?? []).map((c) => (
         <Hud key={String(c.id)} className="border-gold p-6">
           <span className="text-gold">GUARDIAN CHANGE ASKED FOR</span>
           <div className="mt-2 font-sans text-2xl font-medium">New guardian {short(c.newGuardian)}</div>
@@ -670,13 +706,46 @@ export function GuardianApp() {
           <p className="mt-1 text-dim">Objections: {c.vetoes} / 2</p>
           {!helper && (
             <div className="mt-5 max-w-sm">
-              <Button danger={!c.mine} ghost={c.mine} onClick={() => void object(c.id)} disabled={c.mine || stopping}>
+              <Button danger={!c.mine} ghost={c.mine} onClick={() => void answer("veto", c.id)} disabled={c.mine || stopping}>
                 {c.mine ? "YOU OBJECTED" : "OBJECT"}
               </Button>
             </div>
           )}
         </Hud>
       ))}
+
+      {(changes.data?.limits ?? []).map((c) => {
+        const seen = opened[String(c.id)];
+        return (
+          <Hud key={String(c.id)} className="border-gold p-6">
+            <span className="text-gold">NEW LIMITS ASKED FOR</span>
+            <div className="mt-2 font-sans text-2xl font-medium">{seen ? `${seen[0]} a day` : "Encrypted"}</div>
+            <p className="mt-1 text-dim">
+              {seen ? `${seen[1]} over 30 days. Check with your friend in person.` : "Only guardians can open them."}
+            </p>
+            <div className="mt-5 max-w-sm">
+              {!seen ? (
+                <Button ghost onClick={() => void openLimits(c.id)} disabled={stopping}>
+                  SHOW THE NUMBERS
+                </Button>
+              ) : (
+                !helper && (
+                  <Button onClick={() => void answer("approve", c.id)} disabled={c.mine || stopping}>
+                    {c.mine ? "WAITING FOR ANOTHER GUARDIAN" : "APPROVE THESE LIMITS"}
+                  </Button>
+                )
+              )}
+            </div>
+          </Hud>
+        );
+      })}
+
+      {family?.people !== undefined && (
+        <p className="font-mono text-sm text-dim">
+          Bluff AI tells {family.people} {family.people === 1 ? "person" : "people"} in the family.
+          {family.waiting ? ` ${family.waiting} joined in the last 3 days: check your friend invited them.` : ""}
+        </p>
+      )}
     </Shell>
   );
 }

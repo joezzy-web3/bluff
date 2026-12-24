@@ -2,7 +2,7 @@ import { randomInt } from 'node:crypto';
 
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { argon2id } from 'hash-wasm';
-import { encodeAbiParameters, keccak256 } from 'viem';
+import { encodeAbiParameters, keccak256, toHex } from 'viem';
 
 // Bluff credentials, as the spec defines them. Shared by the scripts and, later, the app.
 
@@ -89,11 +89,19 @@ export function pinPairProblem(real: string, duress: string): string | undefined
   return undefined;
 }
 
-/** Ties a secret to one use, so a copy taken from a waiting transaction is worthless anywhere else:
- * a "send" to one recipient, or a "look" by one reader. The vault undoes it with the same tag. */
-export function bindSecret(secret: bigint, vault: `0x${string}`, use: 'send' | 'look', who: `0x${string}`): bigint {
-  const parts = [{ type: 'string' }, { type: 'address' }, { type: 'address' }] as const;
-  return secret ^ BigInt(keccak256(encodeAbiParameters(parts, [use, vault, who])));
+/** Ties a secret to one use, so a copy taken from a transaction that never landed is worthless anywhere
+ * else: a 'send' of one encrypted amount to one recipient, or a 'look' by one reader (no amount), each
+ * with one encrypted location. The vault undoes it with the same tag. */
+export function bindSecret(
+  secret: bigint,
+  vault: `0x${string}`,
+  use: 'send' | 'look',
+  who: `0x${string}`,
+  sealed: { amount?: `0x${string}`; location: `0x${string}` },
+): bigint {
+  const parts = ['string', 'address', 'address', 'bytes32', 'bytes32'].map((type) => ({ type }));
+  const values = [use, vault, who, sealed.amount ?? toHex(0, { size: 32 }), sealed.location];
+  return secret ^ BigInt(keccak256(encodeAbiParameters(parts, values)));
 }
 
 /** Packs a location as (lat + 90) * 1e5 << 32 | (lon + 180) * 1e5, the vault's euint64 format. */

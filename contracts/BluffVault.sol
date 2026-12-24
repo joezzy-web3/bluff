@@ -37,6 +37,7 @@ contract BluffVault is ZamaBscConfig {
     uint64 public constant OWNER_RESET_DELAY = 7 days;
     uint64 public constant OWNER_PLUS_ONE_DELAY = 14 days;
     uint64 public constant OWNER_ALONE_DELAY = 30 days;
+    uint64 public constant OWNER_LAPSE = 7 days; // an owner fallback not used this long after its wait is over
     uint256 public constant MAX_CONTACTS = 5;
     uint256 public constant NOTE_WORDS = 4; // 4 x 32 characters
     uint64 public constant WINDOW_DAYS = 31; // release day plus the previous 30
@@ -79,6 +80,7 @@ contract BluffVault is ZamaBscConfig {
     address public recovery; // the only destination a guardian sweep can reach
     address[] private _guardians; // exactly 3
     address[] private _contacts; // up to 5, never the owner or a guardian
+    uint64 public createdAt; // Bluff AI trusts family who join on the first day more than later ones
     uint64 public guardianEpoch; // bumps when a guardian is replaced; every older proposal goes stale
 
     uint64 public holdNew;
@@ -166,6 +168,7 @@ contract BluffVault is ZamaBscConfig {
     }
 
     Proposal[] private _proposals;
+    uint256 private _ownerChangeId; // the owner's newest guardian change: older ones are void
     uint256 private _cancelId; // the newest cancel; one is open at a time
     uint64 private _cancelMark; // requestCount of the payment it belongs to
     mapping(uint256 => mapping(address => bool)) public approvedBy;
@@ -232,6 +235,7 @@ contract BluffVault is ZamaBscConfig {
         } else if (!IWrapperRegistry(c.registry).isConfidentialTokenValid(c.token)) {
             revert UnregisteredToken();
         }
+        createdAt = uint64(block.timestamp);
         registry = c.registry;
         token = IConfidentialToken(c.token);
         owner = c.owner;
@@ -285,8 +289,9 @@ contract BluffVault is ZamaBscConfig {
     }
 
     /// @dev Opens a credential that was encrypted for one use only: the caller XORs it with `tag`, which
-    /// names the action and its recipient or reader. A ciphertext copied from a waiting transaction
-    /// still works for that same action, and anywhere else reads as a wrong credential.
+    /// names the action, its recipient or reader and the other ciphertexts beside it. One copied from a
+    /// transaction that never landed can only repeat what the owner asked for; anywhere else it reads
+    /// as a wrong credential.
     function _credential(externalEuint256 enc, bytes calldata proof, bytes32 tag) private returns (euint256) {
         _consume(externalEuint256.unwrap(enc));
         return FHE.xor(FHE.fromExternal(enc, proof), uint256(tag));
@@ -330,11 +335,13 @@ contract BluffVault is ZamaBscConfig {
     /// three, and every look carries an encrypted location.
     /// @param encSecret The credential, bound to this look: see useTag.
     /// @param reader The only account that can decrypt the answer. The app passes a key made in the
-    /// open tab and thrown away with it, so the owner's own key never holds a right to a balance.
+    /// open tab and thrown away with it, so the owner's key keeps no right to past answers. That key can
+    /// still ask again with a reader of its own, which is why the credential and the daily limit matter.
     function peek(
         externalEuint256 encSecret,
+        bytes calldata secretProof,
         externalEuint64 encLocation,
-        bytes calldata proof,
+        bytes calldata locationProof,
         address reader
     ) external onlyOwner {
         uint64 day = _dayOf(block.timestamp);
@@ -342,15 +349,20 @@ contract BluffVault is ZamaBscConfig {
         if (_looks >= MAX_LOOKS) revert TooManyLooks();
         _looks++;
         lookCount++;
-        euint256 secret = _credential(encSecret, proof, useTag("look", reader));
+        euint256 secret = _credential(
+            encSecret,
+            secretProof,
+            useTag("look", reader, 0, externalEuint64.unwrap(encLocation))
+        );
         euint64 balance = token.confidentialBalanceOf(address(this));
         if (!FHE.isInitialized(balance)) balance = FHE.asEuint64(0);
         ebool forced = FHE.eq(secret, _decoyVerifier);
-        euint64 shown = FHE.select(forced, _pocket, FHE.randEuint64(JUNK_BOUND));
+        // Never more than the vault holds: deposits are public, so a larger pocket would give itself away.
+        euint64 shown = FHE.select(forced, FHE.min(_pocket, balance), FHE.randEuint64(JUNK_BOUND));
         shown = FHE.select(FHE.eq(secret, _verifier), balance, shown);
         FHE.allowThis(shown);
         FHE.allow(shown, reader);
-        _updateAlerts(_updateAlarm(forced), encLocation, proof);
+        _updateAlerts(_updateAlarm(forced), encLocation, locationProof);
         emit Peeked(shown);
     }
 
@@ -369,7 +381,11 @@ contract BluffVault is ZamaBscConfig {
         if (to == address(0) || to == address(this) || to == address(token)) revert BadRecipient();
         requestCount++;
 
-        _judge(to, encSecret, secretProof);
+        _judge(
+            useTag("send", to, externalEuint64.unwrap(encAmount), externalEuint64.unwrap(encLocation)),
+            encSecret,
+            secretProof
+        );
         _updateAlerts(_updateAlarm(_pendingForced), encLocation, locationProof);
         _schedule(to);
         _reservePayout(encAmount, amountProof);
@@ -377,8 +393,8 @@ contract BluffVault is ZamaBscConfig {
     }
 
     /// @dev The only place a request reads the credential.
-    function _judge(address to, externalEuint256 encSecret, bytes calldata proof) private {
-        _pendingForced = FHE.not(FHE.eq(_credential(encSecret, proof, useTag("send", to)), _verifier));
+    function _judge(bytes32 tag, externalEuint256 encSecret, bytes calldata proof) private {
+        _pendingForced = FHE.not(FHE.eq(_credential(encSecret, proof, tag), _verifier));
         FHE.allowThis(_pendingForced);
     }
 
@@ -678,9 +694,11 @@ contract BluffVault is ZamaBscConfig {
 
     /// @notice Owner fallback for lost guardians: 14 days with one guardian's approval, 30 days alone.
     /// Two guardian vetoes kill it, so the key alone cannot take over while two guardians are honest.
+    /// Only the newest one counts, so a thief can't stack them up.
     function proposeGuardianByOwner(uint64 index, address newGuardian) external onlyOwner returns (uint256 id) {
         if (index >= 3 || !_isFreeAddress(newGuardian)) revert BadProposal();
         id = _newProposal(Action.ReplaceGuardian);
+        _ownerChangeId = id;
         Proposal storage p = _proposals[id];
         p.n1 = index;
         p.addr = newGuardian;
@@ -710,6 +728,8 @@ contract BluffVault is ZamaBscConfig {
     function execute(uint256 id) external {
         Proposal storage p = _live(id);
         if (!_isReady(p)) revert NotReady();
+        // A new guardian voids an open cancel, so the owner's key can't bring one in while a payment waits.
+        if (p.ownerTrack && p.action == Action.ReplaceGuardian && hasPending) revert PendingExists();
         _execute(id, p);
     }
 
@@ -755,7 +775,13 @@ contract BluffVault is ZamaBscConfig {
         if (resets && p.lookMark != lookCount) revert StaleProposal();
         // A cancel belongs to one pending payout: once it is released or cancelled, the cancel is stale.
         if (p.action == Action.CancelPending && !hasPending) revert StaleProposal();
-        if (!p.ownerTrack && block.timestamp > p.created + PROPOSAL_TTL) revert ProposalExpired();
+        if (p.ownerTrack) {
+            bool change = p.action == Action.ReplaceGuardian;
+            if (change && id != _ownerChangeId) revert StaleProposal();
+            // It can't be kept ready for the worst moment.
+            uint64 wait = change ? OWNER_ALONE_DELAY : OWNER_RESET_DELAY;
+            if (block.timestamp > p.base + wait + OWNER_LAPSE) revert ProposalExpired();
+        } else if (block.timestamp > p.created + PROPOSAL_TTL) revert ProposalExpired();
     }
 
     /// @dev Bound actions run inside the second approval, so an approval can never be held back
@@ -928,10 +954,10 @@ contract BluffVault is ZamaBscConfig {
         return (p.created, p.ownerTrack ? 0 : p.created + PROPOSAL_TTL, p.vetoes, p.ownerTrack);
     }
 
-    /// @notice What a credential is XORed with before encryption: "send" and the recipient, or "look" and
-    /// the reader.
-    function useTag(string memory use, address who) public view returns (bytes32) {
-        return keccak256(abi.encode(use, address(this), who));
+    /// @notice What a credential is XORed with before encryption: "send", the recipient and the encrypted
+    /// amount, or "look", the reader and no amount. Both add the encrypted location.
+    function useTag(string memory use, address who, bytes32 amount, bytes32 location) public view returns (bytes32) {
+        return keccak256(abi.encode(use, address(this), who, amount, location));
     }
 
     /// @notice Balance looks left today (UTC).

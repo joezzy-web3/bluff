@@ -6,6 +6,9 @@ import { bluffAi } from "./config";
 // and which alarms it has already handled. Upstash Redis over REST when configured; otherwise a
 // per-instance map, which is enough for a local demo but forgets on every cold start.
 
+/** `from`: told about alarms that start after this time (ms). `tag`: what others answer the bot to remove them. */
+export type Member = { chatId: string; from: number; tag: string };
+
 type Cmd = (string | number)[];
 const memory = new Map<string, string | Set<string>>();
 
@@ -45,8 +48,7 @@ async function redis<T>(cmd: Cmd): Promise<T> {
     case "GET":
       return ((memory.get(key) as string | undefined) ?? null) as T;
     case "DEL":
-      memory.delete(key);
-      return 1 as T;
+      return (memory.delete(key) ? 1 : 0) as T;
     default:
       throw new Error(`unsupported ${op}`);
   }
@@ -94,24 +96,59 @@ async function sentKey(vault: string, event: string, chatId: string) {
 export const store = {
   watch: (vault: string) => redis(["SADD", "bai:vaults", v(vault)]),
   unwatch: (vault: string) => redis(["SREM", "bai:vaults", v(vault)]),
-  /** Held for one check; lapses by itself if that check dies. */
+  /** Held for one check, and for 20 seconds after it, so nobody can keep a vault's checks running non-stop. */
   lock: async (vault: string) => (await redis<string | null>(["SET", `bai:lock:${v(vault)}`, "1", "NX", "EX", 65])) === "OK",
-  unlock: (vault: string) => redis(["DEL", `bai:lock:${v(vault)}`]),
+  unlock: (vault: string) => redis(["SET", `bai:lock:${v(vault)}`, "1", "EX", 20]),
   watched: () => redis<string[]>(["SMEMBERS", "bai:vaults"]),
 
-  /** A family member joined via the bot: keep their chat (sealed) and the plain id hash for removal. */
-  async addChat(vault: string, chatId: string) {
-    await redis(["SADD", `bai:chats:${v(vault)}`, await seal(chatId)]);
+  /** Someone joined via the bot. Their chat is kept sealed, with the time from which they are told things. */
+  async addChat(vault: string, member: Member) {
+    await redis(["SADD", `bai:chats:${v(vault)}`, await seal(JSON.stringify(member))]);
   },
-  async chats(vault: string) {
+  async members(vault: string): Promise<Member[]> {
     const sealed = await redis<string[]>(["SMEMBERS", `bai:chats:${v(vault)}`]);
-    const ids = await Promise.all(sealed.map(open));
-    return [...new Set(ids.filter((x): x is string => Boolean(x)))];
+    const all = (await Promise.all(sealed.map(open))).filter((x): x is string => Boolean(x));
+    const byChat = new Map<string, Member>();
+    for (const text of all) {
+      const m = text.startsWith("{") ? (JSON.parse(text) as Member) : { chatId: text, from: 0, tag: "" };
+      const had = byChat.get(m.chatId);
+      if (!had || m.from < had.from) byChat.set(m.chatId, m); // joining again never makes anyone wait longer
+    }
+    return [...byChat.values()];
+  },
+  /** Takes everyone with this tag off the list. True if someone was. */
+  async removeMember(vault: string, tag: string) {
+    const key = `bai:chats:${v(vault)}`;
+    const sealed = await redis<string[]>(["SMEMBERS", key]);
+    const texts = await Promise.all(sealed.map(open));
+    const hits = sealed.filter((_, i) => texts[i]?.startsWith("{") && (JSON.parse(texts[i]) as Member).tag === tag);
+    for (const h of hits) await redis(["SREM", key, h]);
+    return hits.length > 0;
+  },
+  /** The vault a removal tag belongs to, so an existing member can answer the bot with it. */
+  saveTag: (tag: string, vault: string) => redis(["SET", `bai:tag:${tag}`, v(vault), "EX", 4 * 86_400]),
+  tagVault: (tag: string) => redis<string | null>(["GET", `bai:tag:${tag}`]),
+
+  /** Invite codes from the owner's signed request: one day, five people. */
+  saveInvite: (code: string, vault: string) => redis(["SET", `bai:invite:${code}`, v(vault), "EX", 86_400]),
+  async useInvite(code: string): Promise<string | null> {
+    const vault = await redis<string | null>(["GET", `bai:invite:${code}`]);
+    if (!vault) return null;
+    for (let i = 0; i < 5; i++) {
+      if ((await redis<string | null>(["SET", `bai:invite:${code}:${i}`, "1", "NX", "EX", 2 * 86_400])) === "OK") return vault;
+    }
+    return null;
   },
 
-  /** Invite codes from the owner's signed request; a week to use. */
-  saveInvite: (code: string, vault: string) => redis(["SET", `bai:invite:${code}`, v(vault), "EX", 7 * 86_400]),
-  inviteVault: (code: string) => redis<string | null>(["GET", `bai:invite:${code}`]),
+  /** True up to `max` times a day for one vault and one kind of spending. */
+  async budget(vault: string, kind: string, max: number): Promise<boolean> {
+    const day = Math.floor(Date.now() / 86_400_000);
+    for (let i = 0; i < max; i++) {
+      const slot = `bai:spend:${v(vault)}:${kind}:${day}:${i}`;
+      if ((await redis<string | null>(["SET", slot, "1", "NX", "EX", 2 * 86_400])) === "OK") return true;
+    }
+    return false;
+  },
 
   /** Takes the right to tell one person about one alarm. It lapses in 2 minutes unless settled. */
   async claimAlert(vault: string, event: string, chatId: string) {

@@ -8,7 +8,7 @@ import { store } from "@/lib/bluffai/store";
 import { VAULT_ABI } from "@/lib/vault";
 
 // The owner signs once (no gas) to get a Telegram invite link for their family. Only the vault's
-// owner can make one, and a link works for a week.
+// owner can make one. A link works for one day and five people.
 export async function POST(req: Request) {
   const body = (await req.json().catch(() => ({}))) as { vault?: string; issuedAt?: number; signature?: `0x${string}` };
   const { vault, issuedAt, signature } = body;

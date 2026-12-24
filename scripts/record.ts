@@ -184,16 +184,20 @@ const run = runRecorder(record, target, {
   hasPending: async (vault) => (await vaultAt(vault)).read.hasPending(),
   async send(kind, address) {
     const vault = await vaultAt(address);
-    const enc = await encrypt(address, [
+    // The PIN goes last: it is tied to the encrypted amount and location, so nobody can reuse a copy.
+    const money = await encrypt(address, [
       { type: 'euint64', value: BigInt(randomInt(1, 101)) * UNIT }, // a different amount every time
-      {
-        type: 'euint256',
-        value: bindSecret(await deriveSecret(pins[kind], chainId, address), address, 'send', NOBODY),
-      },
       { type: 'euint64', value: PLACE },
     ]);
-    const [a, s, l] = enc.encryptedValues;
-    const hash = await vault.write.request([NOBODY, a, enc.inputProof, s, enc.inputProof, l, enc.inputProof], FEES);
+    const [amount, location] = money.encryptedValues;
+    const secret = await deriveSecret(pins[kind], chainId, address);
+    const pin = await encrypt(address, [
+      { type: 'euint256', value: bindSecret(secret, address, 'send', NOBODY, { amount, location }) },
+    ]);
+    const hash = await vault.write.request(
+      [NOBODY, amount, money.inputProof, pin.encryptedValues[0], pin.inputProof, location, money.inputProof],
+      FEES,
+    );
     await publicClient.waitForTransactionReceipt({ hash, timeout: 180_000 });
     return hash;
   },

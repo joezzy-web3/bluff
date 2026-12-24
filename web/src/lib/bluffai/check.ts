@@ -43,8 +43,11 @@ export type Deps = {
   /** Guardian replacements the owner's key asked for since the last check, and marking them as seen. */
   changes: () => Promise<{ ids: bigint[]; done: () => Promise<unknown> }>;
   veto: (id: bigint) => Promise<void>;
+  /** True a few times a day: one vault must not drain the gas that protects every other. */
+  budget: (kind: "object" | "stop") => Promise<boolean>;
   firstSeen: (releaseAt: number) => Promise<number | undefined>;
-  chats: () => Promise<string[]>;
+  /** Everyone on the family list, and when they start hearing about new alarms (ms). */
+  members: () => Promise<{ chatId: string; from: number }[]>;
   write: (alert: Alert) => Promise<string>;
   send: (chatId: string, text: string) => Promise<boolean>;
   now: () => number;
@@ -81,8 +84,10 @@ async function checkChanges(vault: `0x${string}`, view: VaultView, d: Deps): Pro
   if (!view.aiIsGuardian) return 0;
   const { ids, done } = await d.changes();
   for (const id of ids) {
+    if (!(await d.budget("object"))) return 0; // not marked as seen: tomorrow's checks pick it up
     await d.veto(id);
-    await Promise.all((await d.chats()).map((c) => d.send(c, CHANGE + vault)));
+    const heard = (await d.members()).filter((m) => m.from <= d.now());
+    await Promise.all(heard.map((m) => d.send(m.chatId, CHANGE + vault)));
   }
   await done();
   return ids.length;
@@ -103,12 +108,14 @@ async function checkAlarm(vault: `0x${string}`, view: VaultView, d: Deps): Promi
   // Only a forced payment counts: after an incident the owner's real ones must go through.
   const releaseAt = said.forced ? view.releaseAt : undefined;
 
-  // 1. Tell each person once when the alarm goes off, and once more if a payment then waits. A
-  //    message that didn't arrive is tried again at the next check, and someone who joins later is
-  //    told too.
-  const alarm = `alarm-${String(await d.incident())}`;
+  // 1. Tell each person once when the alarm goes off, and once more if a forced payment then waits. A
+  //    message that didn't arrive is tried again at the next check. Someone who joined later isn't told
+  //    about an alarm that was already on: whoever holds the owner's phone could add themselves.
+  const since = await d.incident();
+  const alarm = `alarm-${String(since)}`;
+  const seen = releaseAt === undefined ? since : ((await d.firstSeen(releaseAt)) ?? d.now());
   const event = releaseAt === undefined ? alarm : String(releaseAt);
-  const chats = await d.chats();
+  const chats = (await d.members()).filter((m) => m.from <= seen).map((m) => m.chatId);
   const claimed = await Promise.all(chats.map((c) => d.claim(event, c)));
   const due = chats.filter((_, i) => claimed[i]);
   if (due.length > 0) {
@@ -134,10 +141,9 @@ async function checkAlarm(vault: `0x${string}`, view: VaultView, d: Deps): Promi
 
   // 2. Help stop the transfer, if one waits and Bluff AI is one of the guardians.
   if (view.aiIsGuardian && releaseAt !== undefined) {
-    const seen = (await d.firstSeen(releaseAt)) ?? d.now();
     const stop = await d.stopState();
     if (stop.openId !== undefined) {
-      if (!stop.aiApproved) {
+      if (!stop.aiApproved && (await d.budget("stop"))) {
         await d.approve(stop.openId); // a human started it: confirm (2 of 3)
         out.stop = "confirmed";
       }
@@ -146,7 +152,7 @@ async function checkAlarm(vault: `0x${string}`, view: VaultView, d: Deps): Promi
       const nowS = d.now() / 1000;
       const total = releaseAt - seen / 1000;
       const elapsed = nowS - seen / 1000;
-      if (total > 0 && elapsed >= d.autoStopAt * total) {
+      if (total > 0 && elapsed >= d.autoStopAt * total && (await d.budget("stop"))) {
         await d.proposeStop();
         out.stop = "started";
       } else out.stop = "waiting";

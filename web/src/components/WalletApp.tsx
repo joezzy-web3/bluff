@@ -42,7 +42,7 @@ import { openWalletPicker } from "@/components/Providers";
 import { Button, Frame, line, Pill, Row, short, SubHeader } from "@/components/walletUi";
 import { pingBluffAi } from "@/lib/bluffai/client";
 import { bindSecret, currentLocation, deriveSecret, PIN_DIGITS } from "@/lib/credential";
-import { getFhevm, userDecrypt } from "@/lib/fhe";
+import { type Fhevm, getFhevm, userDecrypt } from "@/lib/fhe";
 import { CHAIN, DECIMALS, FEES, REGISTRY_ABI, TEST_FUNDS, TEST_FUNDS_ABI, VAULT as DEFAULT_VAULT, VAULT_ABI } from "@/lib/vault";
 import { activeOf, saveActive, saveVaults, type SavedVault, vaultsOf } from "@/lib/vaultList";
 
@@ -436,6 +436,13 @@ export function WalletApp() {
     return msg.slice(0, 140);
   };
 
+  /** Encrypts values for this vault under one proof. */
+  const seal = async (fhevm: Fhevm, values: { type: "euint64" | "euint256"; value: bigint }[]) => {
+    const enc = await fhevm.encryptValues({ values, contractAddress: vaultAddr, userAddress: address! });
+    const proof = enc.inputProof as unknown as `0x${string}`;
+    return (enc.encryptedValues as unknown as `0x${string}`[]).map((handle) => ({ handle, proof }));
+  };
+
   /** The eye button. Showing asks for a PIN every time; hiding doesn't. */
   const toggleBalance = () => {
     if (balance !== undefined) return setBalance(undefined);
@@ -462,21 +469,16 @@ export function WalletApp() {
       setPhrase("");
       const reader = privateKeyToAccount(generatePrivateKey());
       const fhevm = await getFhevm(pc);
-      const enc = await fhevm.encryptValues({
-        values: [
-          { type: "euint256", value: bindSecret(secret, vaultAddr, "look", reader.address) },
-          { type: "euint64", value: location },
-        ],
-        contractAddress: vaultAddr,
-        userAddress: address,
-      });
-      const [s, l] = enc.encryptedValues as unknown as `0x${string}`[];
+      const [place] = await seal(fhevm, [{ type: "euint64", value: location }]);
+      const [credentialIn] = await seal(fhevm, [
+        { type: "euint256", value: bindSecret(secret, vaultAddr, "look", reader.address, { location: place.handle }) },
+      ]);
       setProgress("Confirm in your wallet");
       const hash = await walletClient.writeContract({
         address: vaultAddr,
         abi: VAULT_ABI,
         functionName: "peek",
-        args: [s, l, enc.inputProof as unknown as `0x${string}`, reader.address],
+        args: [credentialIn.handle, credentialIn.proof, place.handle, place.proof, reader.address],
         chain: CHAIN,
         ...FEES,
       });
@@ -540,23 +542,29 @@ export function WalletApp() {
       setPhrase("");
       setProgress("Securing");
       const fhevm = await getFhevm(pc);
-      const enc = await fhevm.encryptValues({
-        values: [
-          { type: "euint64", value: parseUnits(amount, DECIMALS) },
-          { type: "euint256", value: bindSecret(secret, vaultAddr, "send", to as `0x${string}`) },
-          { type: "euint64", value: location },
-        ],
-        contractAddress: vaultAddr,
-        userAddress: address,
-      });
-      const [a, s, l] = enc.encryptedValues as unknown as `0x${string}`[];
-      const proof = enc.inputProof as unknown as `0x${string}`;
+      const [money, place] = await seal(fhevm, [
+        { type: "euint64", value: parseUnits(amount, DECIMALS) },
+        { type: "euint64", value: location },
+      ]);
+      // The PIN goes last: it is tied to the encrypted amount and location, so a copy is no use to anyone.
+      const beside = { amount: money.handle, location: place.handle };
+      const [credentialIn] = await seal(fhevm, [
+        { type: "euint256", value: bindSecret(secret, vaultAddr, "send", to as `0x${string}`, beside) },
+      ]);
       setProgress("Confirm in your wallet");
       const hash = await walletClient.writeContract({
         address: vaultAddr,
         abi: VAULT_ABI,
         functionName: "request",
-        args: [to as `0x${string}`, a, proof, s, proof, l, proof],
+        args: [
+          to as `0x${string}`,
+          money.handle,
+          money.proof,
+          credentialIn.handle,
+          credentialIn.proof,
+          place.handle,
+          place.proof,
+        ],
         chain: CHAIN,
         ...FEES,
       });

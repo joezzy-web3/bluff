@@ -2,7 +2,7 @@ import "server-only";
 
 import { bscTestnet as fheBscTestnet } from "@fhevm/sdk/chains";
 import { createFhevmDecryptClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig } from "@fhevm/sdk/viem";
-import { BaseError, ContractFunctionRevertedError, createPublicClient, createWalletClient, http, parseAbi, type PublicClient } from "viem";
+import { BaseError, ContractFunctionRevertedError, createPublicClient, createWalletClient, formatEther, http, parseAbi, type PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
 import { unpackLocation, unpackNote } from "@/lib/credential";
@@ -88,6 +88,10 @@ export async function runCheck(vault: `0x${string}`): Promise<string> {
 async function mined(hash: `0x${string}`) {
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
   if (receipt.status !== "success") throw new Error("a guardian transaction failed");
+  const left = await publicClient.getBalance({ address: receipt.from }).catch(() => undefined);
+  if (left !== undefined && left < 10n * GAS_LIMIT * FEES.maxFeePerGas) {
+    console.error(`[bluff-ai] LOW GAS: ${receipt.from} has ${formatEther(left)} left; top it up`);
+  }
 }
 
 /** The real-world pieces for checkVault: this chain, Zama's relayer, the store, Telegram, the model. */
@@ -184,7 +188,8 @@ export function liveDeps(vault: `0x${string}`): Deps {
     claim: (event, chatId) => store.claimAlert(vault, event, chatId),
     settle: (event, chatId, sent) => store.settleAlert(vault, event, chatId, sent),
     firstSeen: (releaseAt) => store.firstSeen(vault, releaseAt),
-    chats: () => store.chats(vault),
+    members: () => store.members(vault),
+    budget: (kind) => store.budget(vault, kind, kind === "stop" ? 24 : 3),
     write: writeMessage,
     send: sendTelegram,
     now: () => Date.now(),

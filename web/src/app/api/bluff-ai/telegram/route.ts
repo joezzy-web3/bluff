@@ -1,33 +1,29 @@
 import { NextResponse } from "next/server";
 
+import { publicClient } from "@/lib/bluffai/chain";
 import { bluffAi, sameSecret } from "@/lib/bluffai/config";
+import { handleMessage } from "@/lib/bluffai/join";
 import { store } from "@/lib/bluffai/store";
 import { sendTelegram } from "@/lib/bluffai/telegram";
+import { VAULT_ABI } from "@/lib/vault";
 
-type Update = { message?: { chat?: { id?: number }; text?: string } };
+type Update = { message?: { chat?: { id?: number }; from?: { first_name?: string }; text?: string } };
 
-// Telegram calls this when someone taps Start on the bot. With a valid invite code, their chat
-// joins that vault's family list. Telegram signs each call with our secret token.
+// Telegram calls this when someone taps Start on the bot, or a command. It signs each call with our secret token.
 export async function POST(req: Request) {
   if (!sameSecret(req.headers.get("x-telegram-bot-api-secret-token"), bluffAi.webhookSecret)) {
     return NextResponse.json({ ok: false }, { status: 401 });
   }
-  const update = (await req.json().catch(() => ({}))) as Update;
-  const chatId = update.message?.chat?.id;
-  const text = update.message?.text ?? "";
-  if (!chatId) return NextResponse.json({ ok: true });
-
-  const code = /^\/start\s+([\w-]{8,32})$/u.exec(text.trim())?.[1];
-  const vault = code ? await store.inviteVault(code) : null;
-  if (vault) {
-    await store.addChat(vault, String(chatId));
-    await sendTelegram(
-      String(chatId),
-      "You're on the list. Bluff AI will message you here only if your friend is ever forced to pay. " +
-        "Keep this chat; you don't need to do anything else.",
-    );
-  } else {
-    await sendTelegram(String(chatId), "This bot needs an invite link from a friend who uses Bluff.");
-  }
+  const { message } = (await req.json().catch(() => ({}))) as Update;
+  if (!message?.chat?.id) return NextResponse.json({ ok: true });
+  const name = (message.from?.first_name ?? "").replace(/[^\p{L}\p{N} .'-]/gu, "").slice(0, 30);
+  await handleMessage(String(message.chat.id), name, (message.text ?? "").trim(), {
+    ...store,
+    send: sendTelegram,
+    createdAt: async (vault) =>
+      Number(await publicClient.readContract({ address: vault as `0x${string}`, abi: VAULT_ABI, functionName: "createdAt" })) * 1000,
+    newTag: () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, "0")).join(""),
+    now: () => Date.now(),
+  });
   return NextResponse.json({ ok: true });
 }

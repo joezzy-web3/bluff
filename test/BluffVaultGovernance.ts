@@ -165,11 +165,14 @@ void describe('BluffVault guardian governance', async function () {
     await assert.rejects(request(vault, bob.account.address, 10n, REAL)); // old owner key
     const who = { contractAddress: vault.address, userAddress: mallory.account.address };
     const a = await fhevm.helpers.encryptUint64({ value: 10n, ...who });
+    const l = await fhevm.helpers.encryptUint64({ value: 0n, ...who });
     const s = await fhevm.helpers.encryptUint256({
-      value: bindSecret(REAL, vault.address, 'send', bob.account.address),
+      value: bindSecret(REAL, vault.address, 'send', bob.account.address, {
+        amount: a.externalEuint64,
+        location: l.externalEuint64,
+      }),
       ...who,
     });
-    const l = await fhevm.helpers.encryptUint64({ value: 0n, ...who });
     await vault.write.request(
       [
         bob.account.address,

@@ -234,7 +234,15 @@ function PinPad({ value, onChange, error }: { value: string; onChange: (v: strin
 
 const TAGS = ["Check my home", "I'm at work", "Call my family", "Track my phone"];
 const DAY_PICKS = [50, 100, 250];
-const POCKET_PICKS = ["37.50", "84.20", "142.75"]; // odd amounts: a round one looks made up
+
+/** Three random amounts, small, middling and larger. The code is public, so fixed ones would give a fake balance away. */
+function pocketPicks(): string[] {
+  const random = crypto.getRandomValues(new Uint32Array(3));
+  return [2000, 7000, 13_000].map((from, i) => {
+    const cents = from + (random[i] % (i === 0 ? 4000 : i === 1 ? 5000 : 10_000));
+    return (cents / 100).toFixed(2);
+  });
+}
 
 export function CreateVault({
   owner,
@@ -268,7 +276,8 @@ export function CreateVault({
   const [real2, setReal2] = useState("");
   const [duress, setDuress] = useState("");
   const [duress2, setDuress2] = useState("");
-  const [pocket, setPocket] = useState(POCKET_PICKS[1]);
+  const [picks] = useState(pocketPicks);
+  const [pocket, setPocket] = useState(picks[1]);
   const [customPocket, setCustomPocket] = useState(false);
   const [pinError, setPinError] = useState<string>();
   const [note, setNote] = useState("I'm being forced to pay. Call the police.");
@@ -508,7 +517,7 @@ export function CreateVault({
           <span className="font-mono text-[13px] text-dim">cUSDC, with the fake PIN</span>
         </div>
         <div className="grid grid-cols-4 gap-2 pt-8">
-          {POCKET_PICKS.map((v) => (
+          {picks.map((v) => (
             <button
               key={v}
               type="button"

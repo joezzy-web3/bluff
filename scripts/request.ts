@@ -28,20 +28,24 @@ const secret = await deriveSecret(credential, chainId, vault.address);
 step('connecting to the Zama testnet relayer and checking its key on Sepolia...');
 const fhevm = await createTestnetFhevm(publicClient);
 step('encrypting amount, secret and location...');
-const enc = await withRetry('encryption', () =>
-  fhevm.encryptValues({
-    values: [
-      { type: 'euint64', value: amount },
-      { type: 'euint256', value: bindSecret(secret, vault.address, 'send', to) },
-      { type: 'euint64', value: location },
-    ],
-    contractAddress: vault.address,
-    userAddress: owner.account.address,
-  }),
-);
-const [a, s, l] = enc.encryptedValues;
+const encrypt = (values: { type: 'euint64' | 'euint256'; value: bigint }[]) =>
+  withRetry('encryption', () =>
+    fhevm.encryptValues({ values, contractAddress: vault.address, userAddress: owner.account.address }),
+  );
+const money = await encrypt([
+  { type: 'euint64', value: amount },
+  { type: 'euint64', value: location },
+]);
+const [a, l] = money.encryptedValues;
+// The PIN goes last: it is tied to the encrypted amount and location, so nobody can reuse a copy.
+const pin = await encrypt([
+  { type: 'euint256', value: bindSecret(secret, vault.address, 'send', to, { amount: a, location: l }) },
+]);
 step('sending the request transaction...');
-const hash = await vault.write.request([to, a, enc.inputProof, s, enc.inputProof, l, enc.inputProof], FEES);
+const hash = await vault.write.request(
+  [to, a, money.inputProof, pin.encryptedValues[0], pin.inputProof, l, money.inputProof],
+  FEES,
+);
 await publicClient.waitForTransactionReceipt({ hash });
 const releaseAt = await vault.read.releaseAt();
 console.log(`request sent: ${hash}`);

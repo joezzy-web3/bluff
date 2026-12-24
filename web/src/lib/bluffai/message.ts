@@ -14,13 +14,13 @@ export type Alert = {
 const map = (l?: { lat: number; lon: number }) =>
   l ? `https://www.google.com/maps/search/?api=1&query=${l.lat},${l.lon}` : undefined;
 
-/** The message that always works, with or without an AI. */
-export function fallbackMessage(a: Alert): string {
-  const lines = [
-    "🚨 Bluff alert: someone you protect may be in danger right now.",
-    "Their wallet just sent the silent alarm (the fake PIN was used).",
-    a.pending ? "A payment is waiting. Their guardians can still stop it." : "No payment is waiting right now.",
-  ];
+const opening = (pending: boolean) =>
+  "Someone you protect may be in danger right now. Their wallet just sent the silent alarm (the fake PIN was used). " +
+  (pending ? "A payment is waiting. Their guardians can still stop it." : "No payment is waiting right now.");
+
+/** Everything someone acts on is fixed text: the note as written, the place, what to do, and the proof. */
+function details(a: Alert): string {
+  const lines: string[] = [];
   if (a.note) lines.push(`Their note: “${a.note}”`);
   const where = map(a.latest) ?? map(a.first);
   if (where) lines.push(`Last location: ${where}`);
@@ -32,9 +32,17 @@ export function fallbackMessage(a: Alert): string {
   return lines.join("\n");
 }
 
+/** The message that always works, with or without an AI. */
+export const fallbackMessage = (a: Alert) => `🚨 Bluff alert: ${opening(a.pending)}\n${details(a)}`;
+
+/** Short and plain, with nothing to tap, call or type. */
+const usable = (text: string | undefined): text is string =>
+  Boolean(text && text.length <= 320 && !/https?:|www\.|@|\+?\d{4,}|\bcall\b/iu.test(text));
+
 /**
- * Asks the configured model (NEAR AI Cloud by default, inside a TEE) to write a short, calm
- * message from the facts. Any failure or slow answer returns the fixed message instead.
+ * Asks the configured model (NEAR AI Cloud by default, inside a TEE) for a calm opening line. It never
+ * sees the note, the place or the wallet, and never writes the instructions. Any failure, slow answer
+ * or odd text falls back to the fixed opening.
  */
 export async function writeMessage(a: Alert): Promise<string> {
   const fallback = fallbackMessage(a);
@@ -47,24 +55,22 @@ export async function writeMessage(a: Alert): Promise<string> {
       body: JSON.stringify({
         model: bluffAi.aiModel,
         temperature: 0.3,
-        max_tokens: 300,
+        max_tokens: 120,
         messages: [
           {
             role: "system",
             content:
-              "You write emergency alerts to family members. Rewrite the facts into a short, calm, clear message " +
-              "(under 90 words). Keep every link exactly as given. Always say not to call the person's phone, and to " +
-              "contact the police and their guardians. No greetings, no emojis except one 🚨 at the start, no guesses.",
+              "You write the opening of an emergency alert to family. Rewrite the facts into two or three short, calm, " +
+              "clear sentences. Keep every fact. Add no advice, links, numbers, greetings, emojis or guesses.",
           },
-          { role: "user", content: fallback },
+          { role: "user", content: opening(a.pending) },
         ],
       }),
     });
     if (!res.ok) return fallback;
     const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
     const text = data.choices?.[0]?.message?.content?.trim();
-    // The model must keep the proof link; otherwise trust the fixed message.
-    return text && text.includes(a.vault) ? text.slice(0, 1200) : fallback;
+    return usable(text) ? `🚨 Bluff alert: ${text}\n${details(a)}` : fallback;
   } catch {
     return fallback;
   }
