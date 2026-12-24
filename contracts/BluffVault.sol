@@ -2,7 +2,7 @@
 pragma solidity 0.8.27;
 
 import {FHE, ebool, euint64, euint256, externalEuint64, externalEuint256} from "@fhevm/solidity/lib/FHE.sol";
-import {ZamaBscConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
+import {ZamaBscConfig, ZamaConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 
 /// @notice The two ERC-7984 calls the vault needs.
 /// @dev Zama's Confidential Token Wrappers Registry: the official list of ERC-7984 wrappers.
@@ -15,13 +15,15 @@ interface IConfidentialToken {
     function confidentialTransfer(address to, euint64 amount) external returns (euint64);
 }
 
-/// @title Bluff vault, v0.6
+/// @title Bluff vault, v0.7
 /// @notice A vault where the attacker can't tell you raised the alarm. The credential decides only
 /// whether the alarm is raised; it never changes the payout.
 /// v0.5: audit fixes on v0.4 (single-use secret inputs, no request-time bucket reservation,
 /// proposal expiry and binding, majority veto, address-based contacts, role separation).
 /// v0.6: token must be an official Zama wrapper (registry check), first request costs the same
-/// gas as any later one, and the owner can read the vault balance (shareBalance).
+/// gas as any later one.
+/// v0.7: vaults are small clones of one implementation, made and set up in one transaction by
+/// BluffFactory; reading the balance takes a credential (peek), and the fake one shows a pocket.
 contract BluffVault is ZamaBscConfig {
     // Bounds the owner chooses within. The hold is the alarm's window, so it has a floor.
     uint64 public constant MIN_HOLD_NEW = 24 hours;
@@ -38,8 +40,37 @@ contract BluffVault is ZamaBscConfig {
     uint256 public constant NOTE_WORDS = 4; // 4 x 32 characters
     uint64 public constant WINDOW_DAYS = 31; // release day plus the previous 30
 
-    IConfidentialToken public immutable token;
-    address public immutable registry; // Zama wrapper registry the token was checked against (zero on a local dev chain)
+    /// @dev Only the factory that deployed the implementation can initialize a clone, and it does so
+    /// in the same transaction that makes it.
+    address private immutable _factory = msg.sender;
+    uint64 private constant JUNK_BOUND = 2 ** 28; // about 268 units of a 6-decimal token
+
+    /// @notice Everything public a vault starts with.
+    struct Config {
+        address token;
+        address owner;
+        address[] guardians;
+        address recovery;
+        uint64 holdNew;
+        uint64 holdSeasoned;
+        uint64 seasoning;
+        address[] contacts;
+        address registry;
+    }
+
+    /// @notice Everything secret a vault starts with, encrypted under one proof.
+    struct Sealed {
+        externalEuint256 verifier; // the real credential
+        externalEuint256 decoyVerifier; // the fake credential: only peek reads it
+        externalEuint64 pocket; // the balance the fake credential shows
+        externalEuint64 capDay;
+        externalEuint64 capWindow;
+        externalEuint256[4] note;
+        bytes proof;
+    }
+
+    IConfidentialToken public token;
+    address public registry; // Zama wrapper registry the token was checked against (zero on a local dev chain)
     address public owner;
     address public recovery; // the only destination a guardian sweep can reach
     address[] private _guardians; // exactly 3
@@ -51,6 +82,8 @@ contract BluffVault is ZamaBscConfig {
     uint64 public seasoning;
 
     euint256 private _verifier; // contract-only: no account is ever granted access
+    euint256 private _decoyVerifier; // contract-only, like _verifier
+    euint64 private _pocket; // contract-only: what peek answers to the fake credential
     ebool private _latch; // guardians and contacts only: the owner never gets access
     euint64 private _pending;
 
@@ -74,8 +107,6 @@ contract BluffVault is ZamaBscConfig {
     // Every secret-carrying input handle is single-use, so a public ciphertext cannot be replayed.
     mapping(bytes32 => bool) private _usedInput;
 
-    bool public isSetup;
-    bool public noteSet;
     bool public hasPending;
     bool private _pendingRegistered; // the pending request created firstSeen[pendingTo]
     address public pendingTo;
@@ -119,6 +150,7 @@ contract BluffVault is ZamaBscConfig {
         euint64 e1;
         euint64 e2;
         euint256 ev;
+        euint256 ev2;
     }
 
     Proposal[] private _proposals;
@@ -126,6 +158,8 @@ contract BluffVault is ZamaBscConfig {
     mapping(uint256 => mapping(address => bool)) public vetoedBy;
     mapping(Action => uint64) public actionNonce;
 
+    /// @dev Same event whatever credential was used. The handle opens only for the reader.
+    event Peeked(euint64 shown);
     event Requested(address indexed to, uint64 releaseAt);
     event Released(address indexed to);
     event Cancelled(address indexed to);
@@ -136,7 +170,6 @@ contract BluffVault is ZamaBscConfig {
     event Vetoed(uint256 indexed id, address indexed guardian);
 
     error NotOwner();
-    error NotSetup();
     error AlreadySetup();
     error PendingExists();
     error NothingPending();
@@ -150,7 +183,6 @@ contract BluffVault is ZamaBscConfig {
     error NotReady();
     error StaleProposal();
     error AlreadyVetoed();
-    error NoteAlreadySet();
     error ReplayedInput();
     error ProposalExpired();
     error ProposalKilled();
@@ -166,44 +198,42 @@ contract BluffVault is ZamaBscConfig {
         _;
     }
 
-    constructor(
-        address token_,
-        address owner_,
-        address[] memory guardians_,
-        address recovery_,
-        uint64 holdNew_,
-        uint64 holdSeasoned_,
-        uint64 seasoning_,
-        address[] memory contacts_,
-        address registry_
-    ) {
-        if (token_ == address(0) || owner_ == address(0) || recovery_ == address(0)) revert BadConfig();
-        if (guardians_.length != 3 || contacts_.length > MAX_CONTACTS) revert BadConfig();
-        _checkHolds(holdNew_, holdSeasoned_, seasoning_);
+    /// @notice Sets up a fresh clone. Called once, by the factory, in the transaction that made it.
+    function initialize(Config calldata c, Sealed calldata s) external {
+        if (msg.sender != _factory || owner != address(0)) revert AlreadySetup();
+        FHE.setCoprocessor(ZamaConfig.getBscCoprocessorConfig()); // a clone never ran the constructor
+        _setRoles(c);
+        _setSecrets(s);
+    }
+
+    function _setRoles(Config calldata c) private {
+        if (c.token == address(0) || c.owner == address(0) || c.recovery == address(0)) revert BadConfig();
+        if (c.guardians.length != 3 || c.contacts.length > MAX_CONTACTS) revert BadConfig();
+        _checkHolds(c.holdNew, c.holdSeasoned, c.seasoning);
         // Only an official, unrevoked Zama wrapper can back a vault. A local dev chain has no
         // registry, so zero is accepted there and nowhere else.
-        if (registry_ == address(0)) {
+        if (c.registry == address(0)) {
             if (block.chainid != 31337) revert UnregisteredToken();
-        } else if (!IWrapperRegistry(registry_).isConfidentialTokenValid(token_)) {
+        } else if (!IWrapperRegistry(c.registry).isConfidentialTokenValid(c.token)) {
             revert UnregisteredToken();
         }
-        registry = registry_;
-        token = IConfidentialToken(token_);
-        owner = owner_;
-        recovery = recovery_;
-        holdNew = holdNew_;
-        holdSeasoned = holdSeasoned_;
-        seasoning = seasoning_;
+        registry = c.registry;
+        token = IConfidentialToken(c.token);
+        owner = c.owner;
+        recovery = c.recovery;
+        holdNew = c.holdNew;
+        holdSeasoned = c.holdSeasoned;
+        seasoning = c.seasoning;
         // Roles never overlap: owner, guardians and contacts are distinct addresses.
         for (uint256 i = 0; i < 3; i++) {
-            if (!_isFreeAddress(guardians_[i])) revert BadConfig();
-            _guardians.push(guardians_[i]);
+            if (!_isFreeAddress(c.guardians[i])) revert BadConfig();
+            _guardians.push(c.guardians[i]);
         }
-        for (uint256 i = 0; i < contacts_.length; i++) {
-            if (!_isFreeAddress(contacts_[i])) revert BadConfig();
-            _contacts.push(contacts_[i]);
+        for (uint256 i = 0; i < c.contacts.length; i++) {
+            if (!_isFreeAddress(c.contacts[i])) revert BadConfig();
+            _contacts.push(c.contacts[i]);
         }
-        if (!_isValidRecovery(recovery_)) revert BadConfig();
+        if (!_isValidRecovery(c.recovery)) revert BadConfig();
     }
 
     function _checkHolds(uint64 holdNew_, uint64 holdSeasoned_, uint64 seasoning_) private pure {
@@ -239,65 +269,52 @@ contract BluffVault is ZamaBscConfig {
         _usedInput[handle] = true;
     }
 
-    /// @notice One-time setup: the encrypted credential verifier and the two encrypted ceilings.
-    function setup(
-        externalEuint256 encVerifier,
-        bytes calldata verifierProof,
-        externalEuint64 encCapDay,
-        bytes calldata capDayProof,
-        externalEuint64 encCapWindow,
-        bytes calldata capWindowProof
-    ) external onlyOwner {
-        if (isSetup) revert AlreadySetup();
-        _consume(externalEuint256.unwrap(encVerifier));
-        _verifier = FHE.fromExternal(encVerifier, verifierProof);
+    /// @dev The credentials, the pocket, the ceilings and the SOS note. The note is written here and
+    /// nowhere else, so it can never be rewritten.
+    function _setSecrets(Sealed calldata s) private {
+        _verifier = FHE.fromExternal(s.verifier, s.proof);
+        _decoyVerifier = FHE.fromExternal(s.decoyVerifier, s.proof);
+        _pocket = FHE.fromExternal(s.pocket, s.proof);
         FHE.allowThis(_verifier);
-        _capDay = FHE.fromExternal(encCapDay, capDayProof);
-        _capWindow = FHE.fromExternal(encCapWindow, capWindowProof);
-        FHE.allowThis(_capDay);
-        FHE.allowThis(_capWindow);
-        FHE.allow(_capDay, owner);
-        FHE.allow(_capWindow, owner);
-        _window = FHE.asEuint64(0);
-        FHE.allowThis(_window);
-        _latch = FHE.asEbool(false);
-        FHE.allowThis(_latch);
-        _pending = FHE.asEuint64(0);
-        FHE.allowThis(_pending);
-        _firstLoc = FHE.asEuint64(0);
-        FHE.allowThis(_firstLoc);
-        // Pre-write every slot a request writes, so the first request costs the same gas as any
-        // later one: a cheaper first request would mark it out on-chain.
-        _latestLoc = FHE.asEuint64(0);
-        FHE.allowThis(_latestLoc);
-        for (uint256 w = 0; w < NOTE_WORDS; w++) {
-            _noteView[w] = FHE.asEuint256(0);
-            FHE.allowThis(_noteView[w]);
-        }
-        requestCount = 1; // starts at 1 for the same reason; proposals compare it, never its value
-        isSetup = true;
-    }
-
-    /// @notice The SOS note, 4 x 32 characters, encrypted. Set exactly once, after setup and before
-    /// the first request (requests are refused until it is set), so it can never be rewritten.
-    function setNote(externalEuint256[4] calldata encWords, bytes[4] calldata proofs) external onlyOwner {
-        if (!isSetup) revert NotSetup();
-        if (noteSet) revert NoteAlreadySet();
+        FHE.allowThis(_decoyVerifier);
+        FHE.allowThis(_pocket);
+        _setCaps(FHE.fromExternal(s.capDay, s.proof), FHE.fromExternal(s.capWindow, s.proof));
         for (uint256 i = 0; i < NOTE_WORDS; i++) {
-            _consume(externalEuint256.unwrap(encWords[i]));
-            _note[i] = FHE.fromExternal(encWords[i], proofs[i]);
+            _note[i] = FHE.fromExternal(s.note[i], s.proof);
             FHE.allowThis(_note[i]);
         }
-        noteSet = true;
+        // Pre-write every slot a request writes, so the first request costs the same gas as any
+        // later one: a cheaper first request would mark it out on-chain.
+        euint64 zero = FHE.asEuint64(0);
+        FHE.allowThis(zero);
+        _window = zero;
+        _pending = zero;
+        _firstLoc = zero;
+        _latestLoc = zero;
+        _latch = FHE.asEbool(false);
+        FHE.allowThis(_latch);
+        euint256 blank = FHE.asEuint256(0);
+        FHE.allowThis(blank);
+        for (uint256 w = 0; w < NOTE_WORDS; w++) _noteView[w] = blank;
+        requestCount = 1; // starts at 1 for the same reason; proposals compare it, never its value
     }
 
-    /// @notice Lets the owner decrypt the vault's encrypted token balance. The token issues a new
-    /// handle whenever the balance changes, so the app calls this again when its grant is stale.
-    /// Grants the owner only; nobody else can read the balance.
-    function shareBalance() external onlyOwner {
+    /// @notice Shows a balance for a credential. The real one shows the vault's balance, the fake one
+    /// shows the pocket, and anything else shows a new random amount every time, so trying a wrong
+    /// PIN can't tell the other two apart. The same operations run for all three, and none of them
+    /// raises the alarm.
+    /// @param reader The only account that can decrypt the answer. The app passes a key made in the
+    /// open tab and thrown away with it, so the owner's own key never holds a right to a balance.
+    function peek(externalEuint256 encSecret, bytes calldata proof, address reader) external onlyOwner {
+        _consume(externalEuint256.unwrap(encSecret));
+        euint256 secret = FHE.fromExternal(encSecret, proof);
         euint64 balance = token.confidentialBalanceOf(address(this));
-        if (!FHE.isInitialized(balance)) return;
-        FHE.allow(balance, owner);
+        if (!FHE.isInitialized(balance)) balance = FHE.asEuint64(0);
+        euint64 shown = FHE.select(FHE.eq(secret, _decoyVerifier), _pocket, FHE.randEuint64(JUNK_BOUND));
+        shown = FHE.select(FHE.eq(secret, _verifier), balance, shown);
+        FHE.allowThis(shown);
+        FHE.allow(shown, reader);
+        emit Peeked(shown);
     }
 
     /// @notice Same operations on both paths: the credential only feeds the alarm and alert views.
@@ -311,7 +328,6 @@ contract BluffVault is ZamaBscConfig {
         externalEuint64 encLocation,
         bytes calldata locationProof
     ) external onlyOwner {
-        if (!isSetup || !noteSet) revert NotSetup();
         if (hasPending) revert PendingExists();
         if (to == address(0) || to == address(this)) revert BadRecipient();
         requestCount++;
@@ -345,8 +361,9 @@ contract BluffVault is ZamaBscConfig {
         _latestLoc = FHE.select(_latch, location, FHE.asEuint64(0));
         FHE.allowThis(_firstLoc);
         FHE.allowThis(_latestLoc);
+        euint256 blank = FHE.asEuint256(0);
         for (uint256 w = 0; w < NOTE_WORDS; w++) {
-            _noteView[w] = FHE.select(_latch, _note[w], FHE.asEuint256(0));
+            _noteView[w] = FHE.select(_latch, _note[w], blank);
             FHE.allowThis(_noteView[w]);
         }
         for (uint256 i = 0; i < _contacts.length; i++) _grantAlertViewsTo(_contacts[i]);
@@ -370,8 +387,7 @@ contract BluffVault is ZamaBscConfig {
         euint64 amount = FHE.fromExternal(encAmount, amountProof);
         euint64 allowance = _remaining(day, _windowAt(day));
         _pending = FHE.min(FHE.min(amount, allowance), token.confidentialBalanceOf(address(this)));
-        FHE.allowThis(_pending);
-        FHE.allow(_pending, owner);
+        FHE.allowThis(_pending); // nobody else: the clamped amount would tell an attacker about the limits
     }
 
     function _schedule(address to) private {
@@ -519,17 +535,27 @@ contract BluffVault is ZamaBscConfig {
         p.n3 = seasoning_;
     }
 
-    /// @notice Only the owner knows the new passphrase, so the owner proposes; guardians approve
-    /// after confirming with the owner off-chain.
+    /// @notice New real and fake credentials, and the pocket. Only the owner knows them, so the owner
+    /// proposes; guardians approve after confirming with the owner off-chain.
     function proposeCredential(
         externalEuint256 encVerifier,
+        externalEuint256 encDecoyVerifier,
+        externalEuint64 encPocket,
         bytes calldata proof
     ) external onlyOwner returns (uint256 id) {
         _consume(externalEuint256.unwrap(encVerifier));
+        _consume(externalEuint256.unwrap(encDecoyVerifier));
         euint256 verifier = FHE.fromExternal(encVerifier, proof);
+        euint256 decoy = FHE.fromExternal(encDecoyVerifier, proof);
+        euint64 pocket = FHE.fromExternal(encPocket, proof);
         FHE.allowThis(verifier);
+        FHE.allowThis(decoy);
+        FHE.allowThis(pocket);
         id = _newProposal(Action.RotateCredential);
-        _proposals[id].ev = verifier;
+        Proposal storage p = _proposals[id];
+        p.ev = verifier;
+        p.ev2 = decoy;
+        p.e1 = pocket;
     }
 
     function proposeOwner(address newOwner) external onlyGuardian returns (uint256 id) {
@@ -606,7 +632,6 @@ contract BluffVault is ZamaBscConfig {
     }
 
     function _newProposal(Action action) private returns (uint256 id) {
-        if (!isSetup) revert NotSetup();
         id = _proposals.length;
         Proposal storage p = _proposals.push();
         p.action = action;
@@ -685,7 +710,8 @@ contract BluffVault is ZamaBscConfig {
             seasoning = p.n3;
         } else if (a == Action.RotateCredential) {
             _verifier = p.ev;
-            FHE.allowThis(_verifier);
+            _decoyVerifier = p.ev2;
+            _pocket = p.e1;
         } else if (a == Action.RotateOwner) _setOwner(p.addr);
         else if (a == Action.SetRecovery) {
             if (!_isValidRecovery(p.addr)) revert BadProposal();
@@ -773,16 +799,11 @@ contract BluffVault is ZamaBscConfig {
         _capWindow = capWindow;
         FHE.allowThis(_capDay);
         FHE.allowThis(_capWindow);
-        FHE.allow(_capDay, owner);
-        FHE.allow(_capWindow, owner);
     }
 
     function _setOwner(address newOwner) private {
         if (!_isFreeAddress(newOwner)) revert BadProposal();
         owner = newOwner;
-        FHE.allow(_capDay, newOwner);
-        FHE.allow(_capWindow, newOwner);
-        FHE.allow(_pending, newOwner);
     }
 
     // ---------- views ----------

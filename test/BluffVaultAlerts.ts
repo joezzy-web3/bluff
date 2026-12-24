@@ -10,7 +10,7 @@ const RESET_LATCH = 2;
 void describe('BluffVault alerts', async function () {
   const f = await createFixture();
   const { fhevm, owner, guardian, guardian2, guardian3, bob, mallory, contact, contact2 } = f;
-  const { deployFunded, request, setNote, wait } = f;
+  const { deployFunded, request, wait } = f;
   type Vault = Awaited<ReturnType<typeof deployFunded>>['vault'];
 
   /** Everything an alert contact can decrypt, read as `who`. */
@@ -60,15 +60,6 @@ void describe('BluffVault alerts', async function () {
       await assert.rejects(fhevm.helpers.decryptUint256({ euint256: note[0], ...ctx }));
       await assert.rejects(fhevm.helpers.decryptUint64({ euint64: firstLoc, ...ctx }));
     }
-  });
-
-  void it('the SOS note is set exactly once, and requests wait for it', async function () {
-    const holds = [48n * 3600n, 6n * 3600n, 7n * DAY] as const;
-    const { vault } = await deployFunded(1000n, 1_000_000n, 10_000_000n, holds, [contact.account.address], null);
-    await assert.rejects(request(vault, bob.account.address, 10n, REAL), /NotSetup/);
-    await setNote(vault, SOS);
-    await assert.rejects(setNote(vault, 'Everything is fine, ignore the alarm.'), /NoteAlreadySet/);
-    await request(vault, bob.account.address, 10n, REAL);
   });
 
   void it('recovery resets the alarm, the note views and both locations together', async function () {

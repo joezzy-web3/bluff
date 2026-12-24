@@ -1,39 +1,49 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
+
 import {BluffVault} from "./BluffVault.sol";
 
 /// @title BluffFactory
-/// @notice Makes Bluff vaults with one small call, so any wallet can sign it, email wallets
-/// included. A direct deploy carries the vault's whole init code (~22.6 KB), which some
-/// embedded wallets cannot show. The vault itself is unchanged.
-/// @dev Two rules hold for every vault made here: its owner is the caller, so nobody can make a
-/// vault in someone else's name; and its token is checked against the registry fixed at deploy.
+/// @notice Makes a Bluff vault and sets it up in one transaction: one signature, and a small one.
+/// @dev Every vault is an EIP-1167 clone of one fixed implementation: no owner, no upgrades. Its
+/// owner is the caller, and its token is checked against the registry fixed here.
 contract BluffFactory {
     /// @notice Zama's Confidential Token Wrappers Registry. Zero only on a local dev chain.
     address public immutable registry;
+    /// @notice The code every vault runs. Deployed here, never changed.
+    address public immutable implementation;
 
     /// @notice One per vault, so a device can find its owner's vaults later.
     event VaultCreated(address indexed owner, address indexed vault);
 
     constructor(address registry_) {
         registry = registry_;
+        implementation = address(new BluffVault());
     }
 
-    /// @notice Creates a vault owned by the caller. Every check of the vault's own constructor
-    /// still applies (distinct roles, hold ranges, a registered token).
+    /// @notice The address `owner` gets for `salt`. The secrets are encrypted for it beforehand, with
+    /// this factory as the sender. The owner is part of the address, so a copied transaction makes a
+    /// different vault, for which the secrets don't verify.
+    function vaultOf(address owner, bytes32 salt) external view returns (address) {
+        return Clones.predictDeterministicAddress(implementation, _salt(owner, salt));
+    }
+
+    /// @notice Creates and sets up a vault owned by the caller. `c.owner` and `c.registry` are ignored.
     function create(
-        address token,
-        address[] calldata guardians,
-        address recovery,
-        uint64 holdNew,
-        uint64 holdSeasoned,
-        uint64 seasoning,
-        address[] calldata contacts
+        BluffVault.Config memory c,
+        BluffVault.Sealed calldata s,
+        bytes32 salt
     ) external returns (address vault) {
-        vault = address(
-            new BluffVault(token, msg.sender, guardians, recovery, holdNew, holdSeasoned, seasoning, contacts, registry)
-        );
+        c.owner = msg.sender;
+        c.registry = registry;
+        vault = Clones.cloneDeterministic(implementation, _salt(msg.sender, salt));
+        BluffVault(vault).initialize(c, s);
         emit VaultCreated(msg.sender, vault);
+    }
+
+    function _salt(address owner, bytes32 salt) private pure returns (bytes32) {
+        return keccak256(abi.encode(owner, salt));
     }
 }

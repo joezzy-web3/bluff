@@ -13,7 +13,20 @@ const HOLDS = [48n * HOUR, 6n * HOUR, 7n * DAY] as const;
 void describe('BluffVault audit fixes (v0.5)', async function () {
   const f = await createFixture();
   const { fhevm, viem, owner, guardian, guardian2, guardian3, guardians, bob, rescue, mallory, contact, contact2 } = f;
-  const { deployFunded, request, latchAsGuardian, pendingAsOwner, at, freshDay, wait, publicClient } = f;
+  const {
+    factory,
+    makeVault,
+    sealed,
+    config,
+    deployFunded,
+    request,
+    latchAsGuardian,
+    pendingAmount,
+    at,
+    freshDay,
+    wait,
+    publicClient,
+  } = f;
   type Vault = Awaited<ReturnType<typeof deployFunded>>['vault'];
   const last = async (vault: Vault) => (await vault.read.proposalCount()) - 1n;
 
@@ -47,7 +60,10 @@ void describe('BluffVault audit fixes (v0.5)', async function () {
     await vault.write.release();
     await assert.rejects(send(s, await enc.u64(0n)), /ReplayedInput/); // stolen key replays the real phrase
     await assert.rejects(send(await enc.u256(REAL), loc), /ReplayedInput/); // replayed location
-    await assert.rejects(vault.write.proposeCredential([s.externalEuint256, s.inputProof]), /ReplayedInput/);
+    await assert.rejects(
+      vault.write.proposeCredential([s.externalEuint256, s.externalEuint256, s.externalEuint256, s.inputProof]),
+      /ReplayedInput/,
+    );
     await send(await enc.u256(REAL), await enc.u64(0n)); // fresh ciphertexts still work
     assert.equal(await latchAsGuardian(vault), false);
   });
@@ -69,7 +85,7 @@ void describe('BluffVault audit fixes (v0.5)', async function () {
     await vault.write.approve([await last(vault)], { account: guardian2.account });
     assert.equal(await vault.read.firstSeen([mallory.account.address]), 0n); // cancel forgets the recipient
     await request(vault, bob.account.address, 600n, REAL);
-    assert.equal(await pendingAsOwner(vault), 99n);
+    assert.equal(await pendingAmount(vault), 99n);
   });
 
   void it('[high] cancel, sweep and reset go stale once a new request happens', async function () {
@@ -157,16 +173,7 @@ void describe('BluffVault audit fixes (v0.5)', async function () {
   void it('[high] roles never overlap: owner, guardians and contacts stay distinct', async function () {
     const token = await viem.deployContract('MockConfidentialToken');
     const g = guardians.map((x) => x.account.address);
-    const deploy = (contactList: `0x${string}`[]) =>
-      viem.deployContract('BluffVault', [
-        token.address,
-        owner.account.address,
-        g,
-        rescue.account.address,
-        ...HOLDS,
-        contactList,
-        '0x0000000000000000000000000000000000000000',
-      ]);
+    const deploy = (contactList: `0x${string}`[]) => makeVault(token.address, { contacts: contactList });
     for (const list of [[g[1]], [owner.account.address], [bob.account.address, bob.account.address]]) {
       await assert.rejects(deploy(list), /BadConfig/);
     }
@@ -227,20 +234,15 @@ void describe('BluffVault audit fixes (v0.5)', async function () {
     }
   });
 
-  void it('[low] nothing works before setup', async function () {
-    const token = await viem.deployContract('MockConfidentialToken');
-    const g = guardians.map((x) => x.account.address);
-    const vault = await viem.deployContract('BluffVault', [
-      token.address,
-      owner.account.address,
-      g,
-      rescue.account.address,
-      ...HOLDS,
-      [],
-      '0x0000000000000000000000000000000000000000',
-    ]);
-    await assert.rejects(vault.write.proposeAction([SWEEP], { account: guardian.account }), /NotSetup/);
-    await assert.rejects(vault.write.proposeOwnerResetLatch(), /NotSetup/);
+  void it('[low] a vault is set up once, only by its factory, and the shared implementation has no owner', async function () {
+    const { token, vault } = await deployFunded();
+    const secrets = await sealed(vault.address, owner.account.address);
+    const again = [{ ...config(token.address), owner: mallory.account.address }, secrets] as const;
+    await assert.rejects(vault.write.initialize(again), /AlreadySetup/);
+    await assert.rejects(vault.write.initialize(again, { account: mallory.account }), /AlreadySetup/);
+    const impl = await viem.getContractAt('BluffVault', await factory.read.implementation());
+    await assert.rejects(impl.write.initialize(again, { account: mallory.account }), /AlreadySetup/);
+    await assert.rejects(impl.write.proposeOwnerResetLatch(), /NotOwner/);
   });
 
   void it('worst case: a full 31-day window then a 30-day gap stays under Zama FHE limits', async function () {
@@ -317,15 +319,7 @@ void describe('BluffVault audit fixes (v0.5)', async function () {
     const token = await viem.deployContract('MockConfidentialToken');
     const g = guardians.map((x) => x.account.address);
     const deploy = (recovery: `0x${string}`, contactList: `0x${string}`[] = []) =>
-      viem.deployContract('BluffVault', [
-        token.address,
-        owner.account.address,
-        g,
-        recovery,
-        ...HOLDS,
-        contactList,
-        '0x0000000000000000000000000000000000000000',
-      ]);
+      makeVault(token.address, { recovery, contacts: contactList });
     for (const r of [owner.account.address, g[0], token.address]) await assert.rejects(deploy(r), /BadConfig/);
     await assert.rejects(deploy(contact.account.address, [contact.account.address]), /BadConfig/);
 

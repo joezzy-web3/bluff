@@ -4,19 +4,19 @@ import { describe, it } from 'node:test';
 import { createFixture, DURESS, H, REAL } from './helpers/fixture.js';
 
 void describe('BluffVault core', async function () {
-  const { fhevm, owner, bob, deployFunded, request, latchAsGuardian, pendingAsOwner, wait } = await createFixture();
+  const { fhevm, owner, bob, deployFunded, request, latchAsGuardian, pendingAmount, wait } = await createFixture();
 
   void it('real passphrase: payout reserved, alarm stays off', async function () {
     const { vault } = await deployFunded();
     await request(vault, bob.account.address, 300n, REAL);
-    assert.equal(await pendingAsOwner(vault), 300n);
+    assert.equal(await pendingAmount(vault), 300n);
     assert.equal(await latchAsGuardian(vault), false);
   });
 
   void it('duress passphrase: same payout, alarm on', async function () {
     const { vault } = await deployFunded();
     await request(vault, bob.account.address, 300n, DURESS);
-    assert.equal(await pendingAsOwner(vault), 300n);
+    assert.equal(await pendingAmount(vault), 300n);
     assert.equal(await latchAsGuardian(vault), true);
   });
 
@@ -63,7 +63,7 @@ void describe('BluffVault core', async function () {
   void it('payout is clamped to the vault balance', async function () {
     const { vault } = await deployFunded(1000n);
     await request(vault, bob.account.address, 5000n, REAL);
-    assert.equal(await pendingAsOwner(vault), 1000n);
+    assert.equal(await pendingAmount(vault), 1000n);
   });
 
   void it('one pending request at a time', async function () {

@@ -115,7 +115,7 @@ void describe('Running record', async function () {
     const [one, two] = [(await deployFunded()).vault, (await deployFunded()).vault];
     await testClient.setAutomine(false);
     const plain = await owner.sendTransaction({ to: bob.account.address, value: 1n, gas: 21_000n }); // not Zama
-    const first = await one.write.shareBalance({ gas: 1_000_000n });
+    const first = await token.write.mint([one.address, 5n], { gas: 1_000_000n });
     const second = await token.write.mint([two.address, 5n], { gas: 1_000_000n });
     await testClient.mine({ blocks: 1 });
     await testClient.setAutomine(true);

@@ -1,7 +1,9 @@
 import { network } from 'hardhat';
+import { keccak256, toHex, zeroAddress } from 'viem';
 
 export const REAL = 111111111111111111111111111111n;
 export const DURESS = 222222222222222222222222222222n;
+export const POCKET = 137_420_000n;
 export const H = 3600;
 export const DAY = 86_400n;
 export const HOUR = 3_600n;
@@ -35,47 +37,86 @@ export async function createFixture() {
   const publicClient = await viem.getPublicClient();
   const testClient = await viem.getTestClient();
 
+  // One factory for the whole fixture: every vault below is made the way the app makes them.
+  const factory = await viem.deployContract('BluffFactory', [zeroAddress]);
+  let salts = 0n;
+
+  type Setup = {
+    guardians?: `0x${string}`[];
+    recovery?: `0x${string}`;
+    holds?: readonly [bigint, bigint, bigint];
+    contacts?: readonly `0x${string}`[];
+    capDay?: bigint;
+    capWindow?: bigint;
+    pocket?: bigint;
+    note?: string;
+    from?: typeof owner;
+    via?: typeof factory;
+  };
+
+  /** The nine secrets of a vault under one proof, encrypted for the factory as the sender. */
+  async function sealed(vault: `0x${string}`, sender: `0x${string}`, o: Setup = {}) {
+    const enc = await fhevm.client.encryptValues({
+      values: [
+        { type: 'euint256', value: REAL },
+        { type: 'euint256', value: DURESS },
+        { type: 'euint64', value: o.pocket ?? POCKET },
+        { type: 'euint64', value: o.capDay ?? 1_000_000n },
+        { type: 'euint64', value: o.capWindow ?? 10_000_000n },
+        ...noteWords(o.note ?? DEFAULT_SOS).map((value) => ({ type: 'euint256' as const, value })),
+      ],
+      contractAddress: vault,
+      userAddress: sender,
+    });
+    const [verifier, decoyVerifier, pocket, capDay, capWindow, ...note] =
+      enc.encryptedValues as unknown as `0x${string}`[];
+    return {
+      verifier,
+      decoyVerifier,
+      pocket,
+      capDay,
+      capWindow,
+      note: note as unknown as readonly [`0x${string}`, `0x${string}`, `0x${string}`, `0x${string}`],
+      proof: enc.inputProof as unknown as `0x${string}`,
+    };
+  }
+
+  const config = (token: `0x${string}`, o: Setup = {}) => {
+    const [holdNew, holdSeasoned, seasoning] = o.holds ?? [48n * HOUR, 6n * HOUR, 7n * DAY];
+    return {
+      token,
+      owner: zeroAddress, // the factory fills in the caller and its own registry
+      guardians: o.guardians ?? guardians.map((g) => g.account.address),
+      recovery: o.recovery ?? rescue.account.address,
+      holdNew,
+      holdSeasoned,
+      seasoning,
+      contacts: o.contacts ?? [contact.account.address],
+      registry: zeroAddress,
+    };
+  };
+
+  /** Makes and sets up a vault in one transaction. */
+  async function makeVault(token: `0x${string}`, o: Setup = {}) {
+    const [from, via] = [o.from ?? owner, o.via ?? factory];
+    const salt = keccak256(toHex(++salts));
+    const address = await via.read.vaultOf([from.account.address, salt]);
+    const secrets = await sealed(address, via.address, o);
+    const hash = await via.write.create([config(token, o), secrets, salt], { account: from.account });
+    const receipt = await publicClient.waitForTransactionReceipt({ hash });
+    return { vault: await viem.getContractAt('BluffVault', address), receipt };
+  }
+
   async function deployFunded(
     balance = 1000n,
     capDay = 1_000_000n,
     capWindow = 10_000_000n,
     holds: readonly [bigint, bigint, bigint] = [48n * HOUR, 6n * HOUR, 7n * DAY],
     contactList: readonly `0x${string}`[] = [contact.account.address],
-    note: string | null = DEFAULT_SOS,
+    note = DEFAULT_SOS,
   ) {
     const token = await viem.deployContract('MockConfidentialToken');
-    const vault = await viem.deployContract('BluffVault', [
-      token.address,
-      owner.account.address,
-      guardians.map((g) => g.account.address),
-      rescue.account.address,
-      ...holds,
-      contactList,
-      '0x0000000000000000000000000000000000000000',
-    ]);
-    const who = { contractAddress: vault.address, userAddress: owner.account.address };
-    const v = await fhevm.helpers.encryptUint256({ value: REAL, ...who });
-    const x = await fhevm.helpers.encryptUint64({ value: capDay, ...who });
-    const p = await fhevm.helpers.encryptUint64({ value: capWindow, ...who });
-    await vault.write.setup([
-      v.externalEuint256,
-      v.inputProof,
-      x.externalEuint64,
-      x.inputProof,
-      p.externalEuint64,
-      p.inputProof,
-    ]);
-    if (note !== null) {
-      const enc = await Promise.all(noteWords(note).map((value) => fhevm.helpers.encryptUint256({ value, ...who })));
-      const handles = enc.map((e) => e.externalEuint256) as [
-        `0x${string}`,
-        `0x${string}`,
-        `0x${string}`,
-        `0x${string}`,
-      ];
-      const proofs = enc.map((e) => e.inputProof) as [`0x${string}`, `0x${string}`, `0x${string}`, `0x${string}`];
-      await vault.write.setNote([handles, proofs]);
-    }
+    const { vault } = await makeVault(token.address, { capDay, capWindow, holds, contacts: contactList, note });
     await token.write.mint([vault.address, balance]);
     return { token, vault };
   }
@@ -99,14 +140,6 @@ export async function createFixture() {
     return publicClient.waitForTransactionReceipt({ hash });
   }
 
-  async function setNote(vault: Vault, text: string) {
-    const who = { contractAddress: vault.address, userAddress: owner.account.address };
-    const enc = await Promise.all(noteWords(text).map((value) => fhevm.helpers.encryptUint256({ value, ...who })));
-    const handles = enc.map((e) => e.externalEuint256) as [`0x${string}`, `0x${string}`, `0x${string}`, `0x${string}`];
-    const proofs = enc.map((e) => e.inputProof) as [`0x${string}`, `0x${string}`, `0x${string}`, `0x${string}`];
-    return vault.write.setNote([handles, proofs]);
-  }
-
   async function latchAsGuardian(vault: Vault) {
     return fhevm.helpers.decryptBool({
       ebool: await vault.read.latchHandle(),
@@ -115,12 +148,9 @@ export async function createFixture() {
     });
   }
 
-  async function pendingAsOwner(vault: Vault) {
-    return fhevm.helpers.decryptUint64({
-      euint64: await vault.read.pendingHandle(),
-      contractAddress: vault.address,
-      userAddress: owner.account.address,
-    });
+  /** The clamped payout. Nobody is granted it, so tests read it from the local chain's own store. */
+  async function pendingAmount(vault: Vault) {
+    return fhevm.cleartextDb.readUint64({ euint64: await vault.read.pendingHandle() });
   }
 
   async function wait(seconds: number) {
@@ -169,12 +199,15 @@ export async function createFixture() {
     contact,
     contact2,
     balanceOf,
-    setNote,
+    factory,
+    makeVault,
+    sealed,
+    config,
     publicClient,
     deployFunded,
     request,
     latchAsGuardian,
-    pendingAsOwner,
+    pendingAmount,
     wait,
     at,
     freshDay,

@@ -11,7 +11,8 @@ const NEW_REAL = 333333333333333333333333333333n;
 void describe('BluffVault guardian governance', async function () {
   const f = await createFixture();
   const { fhevm, viem, owner, guardian, guardian2, guardian3, guardians, bob, rescue, mallory } = f;
-  const { deployFunded, request, latchAsGuardian, pendingAsOwner, at, freshDay, seasonBob, balanceOf, wait } = f;
+  const { makeVault, deployFunded, request, latchAsGuardian, pendingAmount, at, freshDay, seasonBob, balanceOf, wait } =
+    f;
   type Vault = Awaited<ReturnType<typeof deployFunded>>['vault'];
 
   /** Guardian 1 proposes `action`, guardian 2 approves (bound actions run right then); returns the id. */
@@ -44,18 +45,7 @@ void describe('BluffVault guardian governance', async function () {
   void it('guardian list must be 3 distinct addresses, none of them the owner', async function () {
     const token = await viem.deployContract('MockConfidentialToken');
     const g = guardians.map((x) => x.account.address);
-    const deploy = (list: `0x${string}`[]) =>
-      viem.deployContract('BluffVault', [
-        token.address,
-        owner.account.address,
-        list,
-        rescue.account.address,
-        48n * HOUR,
-        6n * HOUR,
-        7n * DAY,
-        [],
-        '0x0000000000000000000000000000000000000000',
-      ]);
+    const deploy = (list: `0x${string}`[]) => makeVault(token.address, { guardians: list, contacts: [] });
     await deploy(g); // a valid list deploys
     for (const list of [g.slice(0, 2), [g[0], g[0], g[1]], [g[0], g[1], owner.account.address]]) {
       await assert.rejects(deploy(list), /BadConfig/);
@@ -87,7 +77,7 @@ void describe('BluffVault guardian governance', async function () {
     assert.equal(await vault.read.hasPending(), false);
     await at(d + 3n * HOUR);
     await request(vault, bob.account.address, 500n, REAL);
-    assert.equal(await pendingAsOwner(vault), 500n); // same release day, full X again
+    assert.equal(await pendingAmount(vault), 500n); // same release day, full X again
     await at(d + 9n * HOUR);
     await vault.write.release();
     assert.equal(await balanceOf(token, bob.account.address), 501n); // 500 + 1 from seasoning
@@ -102,7 +92,7 @@ void describe('BluffVault guardian governance', async function () {
     await vault.write.release();
     assert.equal(await balanceOf(token, bob.account.address), 300n);
     await request(vault, bob.account.address, 1n, REAL);
-    assert.equal(await pendingAsOwner(vault), 0n); // nothing left in the vault
+    assert.equal(await pendingAmount(vault), 0n); // nothing left in the vault
   });
 
   void it('guardians reset the alarm after an incident', async function () {
@@ -127,7 +117,7 @@ void describe('BluffVault guardian governance', async function () {
     await vault.write.approve([id], { account: guardian2.account });
     await at(d + 30n * HOUR);
     await request(vault, bob.account.address, 500n, REAL); // reserved under the old ceilings
-    assert.equal(await pendingAsOwner(vault), 500n);
+    assert.equal(await pendingAmount(vault), 500n);
     await at(d + 72n * HOUR - 10n);
     await assert.rejects(vault.write.execute([id]));
     await at(d + 72n * HOUR + 1n);
@@ -140,8 +130,16 @@ void describe('BluffVault guardian governance', async function () {
   void it('credential rotation: owner proposes, guardians approve, 72 hours later the old phrase is duress', async function () {
     const { vault } = await deployFunded();
     const who = { contractAddress: vault.address, userAddress: owner.account.address };
-    const v = await fhevm.helpers.encryptUint256({ value: NEW_REAL, ...who });
-    await vault.write.proposeCredential([v.externalEuint256, v.inputProof]);
+    const enc = await fhevm.client.encryptValues({
+      values: [
+        { type: 'euint256', value: NEW_REAL },
+        { type: 'euint256', value: DURESS },
+        { type: 'euint64', value: 5n },
+      ],
+      ...who,
+    });
+    const [v, d, p] = enc.encryptedValues as unknown as `0x${string}`[];
+    await vault.write.proposeCredential([v, d, p, enc.inputProof as unknown as `0x${string}`]);
     const id = (await vault.read.proposalCount()) - 1n;
     assert.equal((await vault.read.proposalInfo([id]))[3], 0); // the owner's proposal is not a guardian vote
     await vault.write.approve([id], { account: guardian.account });
