@@ -6,20 +6,25 @@ import { checkVault } from "../src/lib/bluffai/check.ts";
 
 const VAULT = "0x4639000000000000000000000000000000007877";
 const HOUR = 3600_000;
+const VIEW = { aiIsGuardian: true, aiIsContact: true, untouched: false, latch: "0x1" };
 
 /** A world where the alarm is on, a transfer is pending for 24 h, and two family chats are listed. */
 function world(over = {}) {
-  const calls = { sent: [], approved: [], proposed: 0, watched: 0, claimed: new Set() };
+  const calls = { sent: [], approved: [], proposed: 0, watched: 0, claimed: new Set(), known: new Map(), incident: undefined };
   const start = 1_800_000_000_000;
   const deps = {
-    view: async () => ({ hasPending: true, releaseAt: start / 1000 + 24 * 3600, aiIsGuardian: true, aiIsContact: true }),
+    view: async () => ({ ...VIEW, releaseAt: start / 1000 + 24 * 3600 }),
+    known: async (h) => calls.known.get(h),
+    remember: async (h, r) => void calls.known.set(h, r),
+    incident: async () => (calls.incident ??= start),
+    endIncident: async () => void (calls.incident = undefined),
     decrypt: async () => ({ raised: true, alert: { note: "Call the police.", latest: { lat: 6.43, lon: 3.42 } } }),
     stopState: async () => ({ openId: undefined, aiApproved: false }),
     approve: async (id) => void calls.approved.push(id),
     proposeStop: async () => void calls.proposed++,
     watch: async () => void calls.watched++,
     claim: async (r, chat) => (calls.claimed.has(`${r}:${chat}`) ? false : (calls.claimed.add(`${r}:${chat}`), true)),
-    settle: async (r, chat, sent) => void (sent || calls.claimed.delete(`${r}:${chat}`)),
+    settle: async (r, chat, sent) => void calls.claimed[sent ? "add" : "delete"](`${r}:${chat}`),
     firstSeen: async () => start,
     chats: async () => ["111", "222"],
     write: async (a) => `ALERT ${a.vault} ${a.note}`,
@@ -33,13 +38,13 @@ function world(over = {}) {
 
 void describe("Bluff AI", () => {
   void it("ignores vaults it doesn't watch", async () => {
-    const { deps, calls } = world({ view: async () => ({ hasPending: true, releaseAt: 1, aiIsGuardian: false, aiIsContact: false }) });
+    const { deps, calls } = world({ view: async () => ({ ...VIEW, releaseAt: 1, aiIsContact: false }) });
     assert.deepEqual(await checkVault(VAULT, deps), { state: "not-watched" });
     assert.equal(calls.sent.length + calls.watched, 0);
   });
 
-  void it("does nothing with no pending transfer", async () => {
-    const { deps, calls } = world({ view: async () => ({ hasPending: false, aiIsGuardian: true, aiIsContact: true }) });
+  void it("does nothing for a wallet nobody has used yet", async () => {
+    const { deps, calls } = world({ view: async () => ({ ...VIEW, untouched: true }) });
     assert.equal((await checkVault(VAULT, deps)).state, "idle");
     assert.equal(calls.sent.length, 0);
   });
@@ -121,11 +126,49 @@ void describe("Bluff AI", () => {
 
   void it("only alerts family when it isn't a guardian", async () => {
     const { deps, calls } = world({
-      view: async () => ({ hasPending: true, releaseAt: 1_800_086_400, aiIsGuardian: false, aiIsContact: true }),
+      view: async () => ({ ...VIEW, releaseAt: 1_800_086_400, aiIsGuardian: false }),
     });
     const out = await checkVault(VAULT, deps);
     assert.equal(out.alerted, 2);
     assert.equal(out.stop, undefined);
     assert.equal(calls.proposed + calls.approved.length, 0);
+  });
+
+  void it("alerts on a balance look, before any payment, and once more when a payment waits", async () => {
+    let view = { ...VIEW, latch: "0xa" };
+    const { deps, calls } = world({ view: async () => view, write: async (a) => (a.pending ? "PAYMENT" : "ALARM") });
+    assert.deepEqual(await checkVault(VAULT, deps), { state: "alarm", alerted: 2 });
+    view = { ...view, latch: "0xb" }; // made to look again: the same alarm, so no new message
+    assert.equal((await checkVault(VAULT, deps)).alerted, undefined);
+    view = { ...view, latch: "0xc", releaseAt: 1_800_086_400 }; // then made to pay
+    assert.equal((await checkVault(VAULT, deps)).alerted, 2);
+    view = { ...view, latch: "0xd", releaseAt: undefined }; // and it left
+    assert.equal((await checkVault(VAULT, deps)).alerted, undefined);
+    assert.deepEqual(calls.sent.map((s) => s[1]), ["ALARM", "ALARM", "PAYMENT", "PAYMENT"]);
+  });
+
+  void it("sends one message, not two, when the first sign is a payment that then leaves", async () => {
+    let view = { ...VIEW, latch: "0xa", releaseAt: 1_800_086_400 };
+    const { deps, calls } = world({ view: async () => view });
+    await checkVault(VAULT, deps);
+    view = { ...view, latch: "0xb", releaseAt: undefined };
+    await checkVault(VAULT, deps);
+    assert.equal(calls.sent.length, 2); // two people, one message each
+  });
+
+  void it("decrypts each alarm handle once, and alerts again after a reset", async () => {
+    let view = { ...VIEW, latch: "0xa" };
+    let [raised, times, t] = [true, 0, 1];
+    const { deps, calls } = world({
+      view: async () => view,
+      decrypt: async () => (times++, { raised, alert: {} }),
+      incident: async () => (calls.incident ??= t++),
+    });
+    for (let i = 0; i < 3; i++) await checkVault(VAULT, deps);
+    assert.equal(times, 1);
+    [view, raised] = [{ ...view, latch: "0xb" }, false]; // guardians reset it
+    assert.equal((await checkVault(VAULT, deps)).state, "clear");
+    [view, raised] = [{ ...view, latch: "0xc" }, true];
+    assert.equal((await checkVault(VAULT, deps)).alerted, 2);
   });
 });

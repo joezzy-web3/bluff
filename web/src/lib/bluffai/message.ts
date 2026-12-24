@@ -4,6 +4,8 @@ import { bluffAi } from "./config";
 
 export type Alert = {
   vault: `0x${string}`;
+  /** A payment waits right now, so guardians can still stop it. */
+  pending: boolean;
   note?: string;
   first?: { lat: number; lon: number };
   latest?: { lat: number; lon: number };
@@ -17,6 +19,7 @@ export function fallbackMessage(a: Alert): string {
   const lines = [
     "🚨 Bluff alert: someone you protect may be in danger right now.",
     "Their wallet just sent the silent alarm (the fake PIN was used).",
+    a.pending ? "A payment is waiting. Their guardians can still stop it." : "No payment is waiting right now.",
   ];
   if (a.note) lines.push(`Their note: “${a.note}”`);
   const where = map(a.latest) ?? map(a.first);

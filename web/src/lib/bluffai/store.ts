@@ -84,11 +84,11 @@ async function open(sealed: string) {
 const v = (vault: string) => vault.toLowerCase();
 
 /** One key per person and alarm. The chat id goes in keyed and hashed, so the store never shows it. */
-async function sentKey(vault: string, releaseAt: number, chatId: string) {
+async function sentKey(vault: string, event: string, chatId: string) {
   const text = new TextEncoder().encode(`${bluffAi.storeKey ?? ""}:${chatId}`);
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", text));
   const id = [...hash.slice(0, 12)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return `bai:sent:${v(vault)}:${releaseAt}:${id}`;
+  return `bai:sent:${v(vault)}:${event}:${id}`;
 }
 
 export const store = {
@@ -114,15 +114,30 @@ export const store = {
   inviteVault: (code: string) => redis<string | null>(["GET", `bai:invite:${code}`]),
 
   /** Takes the right to tell one person about one alarm. It lapses in 2 minutes unless settled. */
-  async claimAlert(vault: string, releaseAt: number, chatId: string) {
-    return (await redis<string | null>(["SET", await sentKey(vault, releaseAt, chatId), "sending", "NX", "EX", 120])) === "OK";
+  async claimAlert(vault: string, event: string, chatId: string) {
+    return (await redis<string | null>(["SET", await sentKey(vault, event, chatId), "sending", "NX", "EX", 120])) === "OK";
   },
   /** Sent: never tell them again. Not sent: free it for the next check. */
-  async settleAlert(vault: string, releaseAt: number, chatId: string, sent: boolean) {
-    const key = await sentKey(vault, releaseAt, chatId);
+  async settleAlert(vault: string, event: string, chatId: string, sent: boolean) {
+    const key = await sentKey(vault, event, chatId);
     await redis(sent ? ["SET", key, "sent", "EX", 30 * 86_400] : ["DEL", key]);
   },
-  /** When this alarm was first seen, for the late auto-Stop. The first call sets it. */
+  /** What the last alarm handle said. The handle is public; the answer is one bit, sealed like the chat ids. */
+  async known(vault: string, latch: string) {
+    const sealed = await redis<string | null>(["GET", `bai:latch:${v(vault)}`]);
+    const [handle, raised] = ((sealed && (await open(sealed))) ?? "").split("|");
+    return handle === latch ? raised === "1" : undefined;
+  },
+  remember: async (vault: string, latch: string, raised: boolean) =>
+    redis(["SET", `bai:latch:${v(vault)}`, await seal(`${latch}|${raised ? "1" : "0"}`), "EX", 90 * 86_400]),
+  /** When this alarm was first seen. The first call sets it. */
+  async incident(vault: string) {
+    const key = `bai:incident:${v(vault)}`;
+    await redis(["SET", key, String(Date.now()), "NX"]);
+    return Number(await redis<string | null>(["GET", key]));
+  },
+  endIncident: (vault: string) => redis(["DEL", `bai:incident:${v(vault)}`]),
+  /** When this payment was first seen, for the late auto-Stop. The first call sets it. */
   async firstSeen(vault: string, releaseAt: number) {
     const key = `bai:seen:${v(vault)}:${releaseAt}`;
     await redis(["SET", key, String(Date.now()), "NX", "EX", 30 * 86_400]);

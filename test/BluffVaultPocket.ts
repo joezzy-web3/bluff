@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { parseEventLogs } from 'viem';
 
-import { createFixture, DAY, DURESS, POCKET, REAL } from './helpers/fixture.js';
+import { createFixture, DAY, DURESS, LAGOS, POCKET, REAL } from './helpers/fixture.js';
 
 // v0.7: reading the balance takes a credential, and the contract decides what to show for it.
 const GUESS = 555555555555555555555555555555n;
@@ -15,13 +15,25 @@ void describe('Pocket balance', async function () {
   type Vault = Awaited<ReturnType<typeof deployFunded>>['vault'];
   const reader = contact2.account.address; // stands in for the open tab's throwaway key: no role on the vault
 
-  async function peek(vault: Vault, secret: bigint) {
-    const who = { contractAddress: vault.address, userAddress: owner.account.address };
-    const s = await fhevm.helpers.encryptUint256({ value: secret, ...who });
-    const hash = await vault.write.peek([s.externalEuint256, s.inputProof, reader]);
+  async function sealLook(vault: Vault, secret: bigint, location: bigint, user: `0x${string}` = owner.account.address) {
+    const enc = await fhevm.client.encryptValues({
+      values: [
+        { type: 'euint256', value: secret },
+        { type: 'euint64', value: location },
+      ],
+      contractAddress: vault.address,
+      userAddress: user,
+    });
+    const [s, l] = enc.encryptedValues as unknown as `0x${string}`[];
+    return [s, l, enc.inputProof as unknown as `0x${string}`, reader] as const;
+  }
+
+  async function peek(vault: Vault, secret: bigint, location = LAGOS) {
+    const input = await sealLook(vault, secret, location);
+    const hash = await vault.write.peek(input);
     const receipt = await publicClient.waitForTransactionReceipt({ hash });
     const [log] = parseEventLogs({ abi: vault.abi, logs: receipt.logs, eventName: 'Peeked' });
-    return { receipt, handle: log.args.shown, input: s };
+    return { receipt, handle: log.args.shown, input };
   }
   const read = (vault: Vault, handle: `0x${string}`, user: `0x${string}`) =>
     fhevm.helpers.decryptUint64({ euint64: handle, contractAddress: vault.address, userAddress: user });
@@ -47,18 +59,78 @@ void describe('Pocket balance', async function () {
     assert.ok(!seen.has(POCKET) && !seen.has(5_000_000_000n));
   });
 
-  void it('looks the same on-chain for all three, and never raises the alarm', async function () {
+  void it('looks the same on-chain for all three, alarm or not', async function () {
     const { vault } = await deployFunded(5_000_000_000n);
     const shape = async (secret: bigint) => {
       const { receipt } = await peek(vault, secret);
-      return receipt.logs.map(
+      const hcu = await fhevm.computeTransactionHCU(receipt.transactionHash);
+      const events = receipt.logs.map(
         (l) => `${l.address}:${l.topics[0] ?? ''}:${String(l.topics.length)}:${String(l.data.length)}`,
       );
+      return [hcu.globalHCU, hcu.maxHCUDepth, ...events];
     };
     const real = await shape(REAL);
     assert.deepEqual(await shape(DURESS), real);
     assert.deepEqual(await shape(GUESS), real);
-    await request(vault, bob.account.address, 1n, REAL); // the alarm is readable after a send
+    assert.deepEqual(await shape(REAL), real); // and once the alarm is on
+  });
+
+  void it('the fake PIN raises the alarm at a look, with the note and location; real and mistyped PINs do not', async function () {
+    const { vault } = await deployFunded(5_000_000_000n);
+    await peek(vault, REAL);
+    assert.equal(await latchAsGuardian(vault), false);
+    await peek(vault, GUESS);
+    assert.equal(await latchAsGuardian(vault), false);
+    const as = { contractAddress: vault.address, userAddress: contact.account.address };
+    const note = async () => fhevm.helpers.decryptUint256({ euint256: (await vault.read.alertHandles())[0][0], ...as });
+    const at = async (i: 1 | 2) =>
+      fhevm.helpers.decryptUint64({ euint64: (await vault.read.alertHandles())[i], ...as });
+    assert.equal(await note(), 0n);
+    assert.equal(await at(1), 0n);
+
+    await peek(vault, DURESS, 111n);
+    assert.equal(await latchAsGuardian(vault), true);
+    assert.notEqual(await note(), 0n);
+    assert.equal(await at(1), 111n);
+    await request(vault, bob.account.address, 1n, DURESS, 222n); // then they are made to pay
+    assert.equal(await at(1), 111n, 'the first place is kept');
+    assert.equal(await at(2), 222n);
+    await assert.rejects(
+      fhevm.helpers.decryptBool({ ...as, ebool: await vault.read.latchHandle(), userAddress: owner.account.address }),
+    );
+  });
+
+  void it('a fake look never marks a waiting real payment as forced', async function () {
+    const { vault, token } = await deployFunded(5_000_000_000n, 200_000_000n, 1_000_000_000n);
+    await request(vault, bob.account.address, 180_000_000n, REAL);
+    await peek(vault, DURESS);
+    await wait(48 * 3600);
+    await vault.write.release();
+    assert.equal(await balanceOf(token, bob.account.address), 180_000_000n);
+    assert.equal(await shown(vault, DURESS), POCKET);
+  });
+
+  void it('a look makes an open alarm reset stale, but can never block a cancel or a sweep', async function () {
+    const [CANCEL, SWEEP, RESET] = [0, 1, 2];
+    const g1 = { account: guardian.account };
+    const g2 = { account: guardian2.account };
+    const { vault } = await deployFunded(5_000_000_000n);
+    await peek(vault, DURESS);
+    await vault.write.proposeAction([RESET], g1);
+    await peek(vault, DURESS); // forced again before the second approval
+    await assert.rejects(vault.write.approve([0n], g2), /StaleProposal/);
+    assert.equal(await latchAsGuardian(vault), true);
+
+    await request(vault, bob.account.address, 1n, DURESS);
+    for (const action of [CANCEL, SWEEP]) {
+      await vault.write.proposeAction([action], g1);
+      await peek(vault, REAL);
+      await vault.write.approve([(await vault.read.proposalCount()) - 1n], g2);
+    }
+    assert.equal(await vault.read.hasPending(), false);
+    assert.equal(await shown(vault, REAL), 0n);
+    await vault.write.proposeAction([RESET], g1);
+    await vault.write.approve([(await vault.read.proposalCount()) - 1n], g2);
     assert.equal(await latchAsGuardian(vault), false);
   });
 
@@ -82,8 +154,7 @@ void describe('Pocket balance', async function () {
   void it("an old real-PIN ciphertext copied from the chain can't be used to look", async function () {
     const { vault } = await deployFunded(5_000_000_000n);
     const { input } = await peek(vault, REAL);
-    const again = [input.externalEuint256, input.inputProof, reader] as const;
-    await assert.rejects(vault.write.peek(again), /ReplayedInput/);
+    await assert.rejects(vault.write.peek(input), /ReplayedInput/);
 
     const who = { contractAddress: vault.address, userAddress: owner.account.address };
     const s = await fhevm.helpers.encryptUint256({ value: REAL, ...who });
@@ -98,8 +169,8 @@ void describe('Pocket balance', async function () {
       l.externalEuint64,
       l.inputProof,
     ]);
-    await assert.rejects(vault.write.peek([s.externalEuint256, s.inputProof, reader]), /ReplayedInput/); // from a send
-    await assert.rejects(vault.write.peek([s.externalEuint256, '0x', reader])); // nor without its proof
+    const mine = await sealLook(vault, GUESS, 0n); // the PIN from a send, dressed up with a new proof
+    await assert.rejects(vault.write.peek([s.externalEuint256, mine[1], mine[2], reader]), /ReplayedInput/);
   });
 
   void it('only the owner can look, and an empty vault shows zero for the real PIN', async function () {
@@ -107,9 +178,7 @@ void describe('Pocket balance', async function () {
     const { vault } = await makeVault(token.address);
     assert.equal(await shown(vault, REAL), 0n);
     assert.equal(await shown(vault, DURESS), POCKET);
-    const as = { contractAddress: vault.address, userAddress: mallory.account.address };
-    const s = await fhevm.helpers.encryptUint256({ value: REAL, ...as });
-    const args = [s.externalEuint256, s.inputProof, reader] as const;
+    const args = await sealLook(vault, REAL, 0n, mallory.account.address);
     await assert.rejects(vault.write.peek(args, { account: mallory.account }), /NotOwner/);
   });
 
@@ -185,7 +254,7 @@ void describe('Pocket balance', async function () {
 
   void it('[audit] looks are limited per day, so a stolen key cannot try PINs in silence', async function () {
     const { vault } = await deployFunded(5_000_000_000n);
-    // The attack: a wrong PIN shows a new amount each time, a right one repeats, and neither raises the alarm.
+    // The attack: a wrong PIN shows a new amount each time, a right one repeats, and only the fake one alerts anybody.
     assert.notEqual(await shown(vault, GUESS), await shown(vault, GUESS));
     assert.equal(await shown(vault, DURESS), await shown(vault, DURESS));
     assert.equal(await vault.read.looksLeft(), 16);

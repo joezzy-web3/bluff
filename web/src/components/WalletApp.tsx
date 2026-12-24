@@ -447,7 +447,8 @@ export function WalletApp() {
 
   /**
    * Asks the vault what to show for this PIN. The app never learns which PIN it was: the contract picks
-   * the answer inside the encryption, and only a key made here, for this one look, can open it.
+   * the answer inside the encryption, and only a key made here, for this one look, can open it. The
+   * fake PIN also raises the alarm there, so every look carries a location and pings Bluff AI.
    */
   const reveal = async () => {
     if (!pc || !walletClient || !address) return;
@@ -456,23 +457,26 @@ export function WalletApp() {
       setProgress("Checking");
       const left = await pc.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "looksLeft" });
       if (left === 0) throw new Error("Too many tries. Try again tomorrow.");
-      const secret = await deriveSecret(credential, CHAIN.id, vaultAddr);
+      const [secret, location] = await Promise.all([deriveSecret(credential, CHAIN.id, vaultAddr), currentLocation()]);
       setPin("");
       setPhrase("");
       const fhevm = await getFhevm(pc);
       const enc = await fhevm.encryptValues({
-        values: [{ type: "euint256", value: secret }],
+        values: [
+          { type: "euint256", value: secret },
+          { type: "euint64", value: location },
+        ],
         contractAddress: vaultAddr,
         userAddress: address,
       });
-      const [s] = enc.encryptedValues as unknown as `0x${string}`[];
+      const [s, l] = enc.encryptedValues as unknown as `0x${string}`[];
       const reader = privateKeyToAccount(generatePrivateKey());
       setProgress("Confirm in your wallet");
       const hash = await walletClient.writeContract({
         address: vaultAddr,
         abi: VAULT_ABI,
         functionName: "peek",
-        args: [s, enc.inputProof as unknown as `0x${string}`, reader.address],
+        args: [s, l, enc.inputProof as unknown as `0x${string}`, reader.address],
         chain: CHAIN,
         ...FEES,
       });
@@ -480,6 +484,7 @@ export function WalletApp() {
       const receipt = await pc.waitForTransactionReceipt({ hash });
       const [log] = parseEventLogs({ abi: VAULT_ABI, logs: receipt.logs, eventName: "Peeked" });
       if (!log) throw new Error("Couldn't show the balance");
+      pingBluffAi(vaultAddr); // before decrypting, which can take a while
       const signer = {
         account: { address: reader.address },
         signTypedData: (d: never) => reader.signTypedData(d),

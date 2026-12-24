@@ -38,3 +38,11 @@ export async function readStopState(pc: PublicClient, vault: `0x${string}`): Pro
   }
   return { guardians };
 }
+
+/** True until the first send or balance look. Nobody has a right to the alarm before that, and it can't be on. */
+export async function untouched(pc: PublicClient, vault: `0x${string}`): Promise<boolean> {
+  const read = (functionName: "lookCount" | "requestCount") =>
+    pc.readContract({ address: vault, abi: VAULT_ABI, functionName });
+  const [looks, requests] = await Promise.all([read("lookCount").catch(() => undefined), read("requestCount")]);
+  return looks === 0n && requests === 1n; // requestCount starts at 1; older vaults have no lookCount
+}

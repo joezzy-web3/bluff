@@ -7,7 +7,7 @@ import { privateKeyToAccount } from "viem/accounts";
 
 import { unpackLocation, unpackNote } from "@/lib/credential";
 import { userDecrypt } from "@/lib/fhe";
-import { CANCEL, readStopState } from "@/lib/stop";
+import { CANCEL, readStopState, untouched } from "@/lib/stop";
 import { CHAIN, FACTORY, FEES, VAULT_ABI } from "@/lib/vault";
 
 import { checkVault, type Deps } from "./check";
@@ -93,13 +93,15 @@ export function liveDeps(vault: `0x${string}`): Deps {
 
   return {
     async view() {
-      const [hasPending, releaseAt, aiIsGuardian, aiIsContact] = await Promise.all([
+      const [fresh, latch, hasPending, releaseAt, aiIsGuardian, aiIsContact] = await Promise.all([
+        untouched(publicClient, vault),
+        read<string>(vault, "latchHandle"),
         read<boolean>(vault, "hasPending"),
         read<bigint>(vault, "releaseAt"),
         read<boolean>(vault, "isGuardian", [guardian.address]),
         read<boolean>(vault, "isContact", [contact.address]),
       ]);
-      return { hasPending, releaseAt: Number(releaseAt), aiIsGuardian, aiIsContact };
+      return { untouched: fresh, latch, releaseAt: hasPending ? Number(releaseAt) : undefined, aiIsGuardian, aiIsContact };
     },
     async decrypt() {
       const client = await getFhevm();
@@ -144,8 +146,12 @@ export function liveDeps(vault: `0x${string}`): Deps {
       await publicClient.waitForTransactionReceipt({ hash });
     },
     watch: () => store.watch(vault),
-    claim: (releaseAt, chatId) => store.claimAlert(vault, releaseAt, chatId),
-    settle: (releaseAt, chatId, sent) => store.settleAlert(vault, releaseAt, chatId, sent),
+    known: (latch) => store.known(vault, latch),
+    remember: (latch, raised) => store.remember(vault, latch, raised),
+    incident: () => store.incident(vault),
+    endIncident: () => store.endIncident(vault),
+    claim: (event, chatId) => store.claimAlert(vault, event, chatId),
+    settle: (event, chatId, sent) => store.settleAlert(vault, event, chatId, sent),
     firstSeen: (releaseAt) => store.firstSeen(vault, releaseAt),
     chats: () => store.chats(vault),
     write: writeMessage,

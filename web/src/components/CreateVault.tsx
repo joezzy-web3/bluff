@@ -500,7 +500,7 @@ export function CreateVault({
             </Badge>
           }
           title="What should it show?"
-          sub="If someone makes you open your balance, your fake PIN shows this instead."
+          sub="If someone makes you open your balance, your fake PIN shows this instead and raises your alarm."
         />
         <div className="flex flex-col items-center gap-1 pt-9">
           <span className="font-card text-[64px] leading-none font-bold tracking-tight text-gold">{pocket || "0"}</span>

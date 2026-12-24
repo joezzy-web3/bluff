@@ -23,7 +23,7 @@ import { openWalletPicker } from "@/components/Providers";
 import { SiteLinks } from "@/components/SiteLinks";
 import { useBluffAiOn } from "@/lib/bluffai/client";
 import { unpackLocation, unpackNote } from "@/lib/credential";
-import { CANCEL, readStopState, type StopState } from "@/lib/stop";
+import { CANCEL, readStopState, untouched, type StopState } from "@/lib/stop";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
 import { CHAIN, FEES, VAULT, VAULT_ABI } from "@/lib/vault";
 import { activeOf, type SavedVault, vaultsOf } from "@/lib/vaultList";
@@ -145,7 +145,7 @@ function StopProgress({ state, me }: { state: StopState; me?: string }) {
 }
 
 function LocationCard({ label, loc }: { label: string; loc?: { lat: number; lon: number } }) {
-  // 0, 0 means the phone didn't share a location on that transfer (permission blocked or timed out).
+  // 0, 0 means the phone didn't share a location that time (permission blocked or timed out).
   const shared = loc !== undefined && !(Math.abs(loc.lat) < 1e-4 && Math.abs(loc.lon) < 1e-4);
   return (
     <div className="flex flex-col gap-3">
@@ -174,7 +174,7 @@ function LocationCard({ label, loc }: { label: string; loc?: { lat: number; lon:
           </div>
         </>
       ) : (
-        <span className="text-lg">Not shared on that transfer</span>
+        <span className="text-lg">Not shared that time</span>
       )}
     </div>
   );
@@ -360,6 +360,11 @@ export function GuardianApp() {
     if (!publicClient || (!walletClient && !helper)) return;
     setChecking(true);
     try {
+      if (await untouched(publicClient as PublicClient, vaultAddr)) {
+        setAlarm(false);
+        setAlert(undefined);
+        return;
+      }
       const fhevm = await getFhevm(publicClient as PublicClient);
       const latch = await publicClient.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "latchHandle" });
       const handles: `0x${string}`[] = [latch];
@@ -556,7 +561,7 @@ export function GuardianApp() {
           {alarm === undefined
             ? "Only you can read this. Your wallet signs a free permit; nothing goes on-chain."
             : alarm
-              ? "They typed their fake PIN. They may be under threat right now."
+              ? "They typed their fake PIN. They may be under threat right now. Don't call their phone; call the police."
               : "No fake PIN has been used."}
         </p>
         <div className="mt-5 max-w-xs">
@@ -573,7 +578,7 @@ export function GuardianApp() {
           <div className="border-t-2 border-dashed border-chalk/50" />
           <LocationCard label="LOCATION AT FIRST ALARM" loc={alert.first} />
           <div className="border-t-2 border-dashed border-chalk/50" />
-          <LocationCard label="LATEST LOCATION (FROM THEIR MOST RECENT TRANSFER)" loc={alert.latest} />
+          <LocationCard label="LATEST LOCATION (WHEN THEY LAST USED THE WALLET)" loc={alert.latest} />
         </Hud>
       )}
 

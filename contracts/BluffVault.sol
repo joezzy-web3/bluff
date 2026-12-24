@@ -18,6 +18,7 @@ interface IConfidentialToken {
 /// @title Bluff vault, v0.7
 /// @notice A vault where the attacker can't tell you raised the alarm. Without the real credential a
 /// request raises it, and can never pay out more than the pocket: the balance the fake one shows.
+/// Looking at the balance with the fake one raises it too.
 /// v0.5: audit fixes on v0.4 (single-use secret inputs, no request-time bucket reservation,
 /// proposal expiry and binding, majority veto, address-based contacts, role separation).
 /// v0.6: token must be an official Zama wrapper (registry check), first request costs the same
@@ -43,8 +44,8 @@ contract BluffVault is ZamaBscConfig {
     /// @dev Only the factory that deployed the implementation can initialize a clone, and it does so
     /// in the same transaction that makes it.
     address private immutable _factory = msg.sender;
-    /// @notice Balance looks allowed per UTC day. A look never raises the alarm, so without a limit a
-    /// stolen owner key could try every PIN in silence.
+    /// @notice Balance looks allowed per UTC day. A wrong PIN at a look stays silent, so without a limit a
+    /// stolen owner key could try every PIN until one answers twice the same.
     uint8 public constant MAX_LOOKS = 20;
     uint64 private constant JUNK_BOUND = 2 ** 28; // about 268 units of a 6-decimal token
 
@@ -113,6 +114,7 @@ contract BluffVault is ZamaBscConfig {
 
     uint64 private _lookDay;
     uint8 private _looks; // looks used on _lookDay, whatever credential they used
+    uint64 public lookCount; // all looks ever: a new one makes an open alarm reset stale
 
     bool public hasPending;
     bool private _pendingRegistered; // the pending request created firstSeen[pendingTo]
@@ -144,6 +146,7 @@ contract BluffVault is ZamaBscConfig {
         uint64 created;
         uint64 readyAt;
         uint64 requestMark; // requestCount at creation, for actions bound to the current state
+        uint64 lookMark; // lookCount at creation, for alarm resets
         uint8 approvals;
         uint8 vetoes;
         bool executed;
@@ -310,23 +313,32 @@ contract BluffVault is ZamaBscConfig {
 
     /// @notice Shows a balance for a credential. The real one shows the vault's balance, the fake one
     /// shows the pocket, and anything else shows a new random amount every time, so trying a wrong
-    /// PIN can't tell the other two apart. The same operations run for all three, and none of them
-    /// raises the alarm.
+    /// PIN can't tell the other two apart. The fake credential also raises the alarm, before any money
+    /// moves; a wrong one doesn't, because at home that is a typo. The same operations run for all
+    /// three, and every look carries an encrypted location.
     /// @param reader The only account that can decrypt the answer. The app passes a key made in the
     /// open tab and thrown away with it, so the owner's own key never holds a right to a balance.
-    function peek(externalEuint256 encSecret, bytes calldata proof, address reader) external onlyOwner {
+    function peek(
+        externalEuint256 encSecret,
+        externalEuint64 encLocation,
+        bytes calldata proof,
+        address reader
+    ) external onlyOwner {
         uint64 day = _dayOf(block.timestamp);
         if (_lookDay != day) (_lookDay, _looks) = (day, 0);
         if (_looks >= MAX_LOOKS) revert TooManyLooks();
         _looks++;
+        lookCount++;
         _consume(externalEuint256.unwrap(encSecret));
         euint256 secret = FHE.fromExternal(encSecret, proof);
         euint64 balance = token.confidentialBalanceOf(address(this));
         if (!FHE.isInitialized(balance)) balance = FHE.asEuint64(0);
-        euint64 shown = FHE.select(FHE.eq(secret, _decoyVerifier), _pocket, FHE.randEuint64(JUNK_BOUND));
+        ebool forced = FHE.eq(secret, _decoyVerifier);
+        euint64 shown = FHE.select(forced, _pocket, FHE.randEuint64(JUNK_BOUND));
         shown = FHE.select(FHE.eq(secret, _verifier), balance, shown);
         FHE.allowThis(shown);
         FHE.allow(shown, reader);
+        _updateAlerts(_updateAlarm(forced), encLocation, proof);
         emit Peeked(shown);
     }
 
@@ -345,23 +357,20 @@ contract BluffVault is ZamaBscConfig {
         if (to == address(0) || to == address(this) || to == address(token)) revert BadRecipient();
         requestCount++;
 
-        ebool firstDuress = _updateAlarm(encSecret, secretProof);
-        _updateAlerts(firstDuress, encLocation, locationProof);
+        _consume(externalEuint256.unwrap(encSecret));
+        _pendingForced = FHE.not(FHE.eq(FHE.fromExternal(encSecret, secretProof), _verifier));
+        FHE.allowThis(_pendingForced);
+        _updateAlerts(_updateAlarm(_pendingForced), encLocation, locationProof);
         _schedule(to);
         _reservePayout(encAmount, amountProof);
         emit Requested(to, releaseAt);
     }
 
-    /// @dev The only place a request reads the credential. It feeds the latch, and later the pocket
-    /// and the payout ceiling: a forced request can't pay out more than the pocket holds.
-    /// Returns whether this request is the first duress since the last reset.
-    function _updateAlarm(externalEuint256 encSecret, bytes calldata secretProof) private returns (ebool firstDuress) {
-        _consume(externalEuint256.unwrap(encSecret));
-        ebool duress = FHE.not(FHE.eq(FHE.fromExternal(encSecret, secretProof), _verifier));
+    /// @dev Raises the alarm if `duress`, and never lowers it. Returns whether this is the first duress
+    /// since the last reset.
+    function _updateAlarm(ebool duress) private returns (ebool firstDuress) {
         firstDuress = FHE.and(duress, FHE.not(_latch));
         _latch = FHE.or(_latch, duress);
-        _pendingForced = duress;
-        FHE.allowThis(duress);
         FHE.allowThis(_latch);
         for (uint256 i = 0; i < _guardians.length; i++) {
             FHE.allow(_latch, _guardians[i]);
@@ -615,7 +624,7 @@ contract BluffVault is ZamaBscConfig {
     }
 
     /// @notice Owner fallback when guardians are unreachable: the alarm resets after 7 days, unless
-    /// a request happens first or two guardians veto. Public on purpose; it runs long after an incident.
+    /// a request or a look happens first or two guardians veto. Public on purpose; it runs long after an incident.
     function proposeOwnerResetLatch() external onlyOwner returns (uint256 id) {
         id = _newProposal(Action.OwnerResetLatch);
         _proposals[id].ownerTrack = true;
@@ -667,6 +676,7 @@ contract BluffVault is ZamaBscConfig {
         p.nonce = actionNonce[action];
         p.created = uint64(block.timestamp);
         p.requestMark = requestCount;
+        p.lookMark = lookCount;
         emit Proposed(id, action, msg.sender);
         if (isGuardian(msg.sender)) _approve(id, p);
     }
@@ -694,6 +704,10 @@ contract BluffVault is ZamaBscConfig {
         if (p.epoch != guardianEpoch) revert StaleProposal();
         if (_isNonced(p.action) && p.nonce != actionNonce[p.action]) revert StaleProposal();
         if (_isBound(p.action) && p.requestMark != requestCount) revert StaleProposal();
+        // A look may have raised the alarm again, so a reset goes stale. A cancel or a sweep doesn't: a
+        // thief could otherwise keep looking to block the guardians.
+        bool resets = p.action == Action.ResetLatch || p.action == Action.OwnerResetLatch;
+        if (resets && p.lookMark != lookCount) revert StaleProposal();
         // A cancel belongs to one pending payout: once it is released or cancelled, the cancel is stale.
         if (p.action == Action.CancelPending && !hasPending) revert StaleProposal();
         if (!p.ownerTrack && block.timestamp > p.created + PROPOSAL_TTL) revert ProposalExpired();
