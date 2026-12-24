@@ -86,6 +86,7 @@ contract BluffVault is ZamaBscConfig {
     euint64 private _pocket; // contract-only: what peek answers to the fake credential
     ebool private _latch; // guardians and contacts only: the owner never gets access
     euint64 private _pending;
+    ebool private _pendingForced; // contract-only: the pending request didn't use the real credential
 
     // Alert views: zero outside duress, readable by alert contacts only.
     euint256[4] private _note;
@@ -293,6 +294,7 @@ contract BluffVault is ZamaBscConfig {
         _latestLoc = zero;
         _latch = FHE.asEbool(false);
         FHE.allowThis(_latch);
+        _pendingForced = _latch; // false, and already allowed: the first request costs the same as later ones
         euint256 blank = FHE.asEuint256(0);
         FHE.allowThis(blank);
         for (uint256 w = 0; w < NOTE_WORDS; w++) _noteView[w] = blank;
@@ -339,13 +341,16 @@ contract BluffVault is ZamaBscConfig {
         emit Requested(to, releaseAt);
     }
 
-    /// @dev The only place the credential is used: it feeds the latch, nothing else.
+    /// @dev The only place a request reads the credential. It feeds the latch, and later the pocket
+    /// (see release); it never touches the payout.
     /// Returns whether this request is the first duress since the last reset.
     function _updateAlarm(externalEuint256 encSecret, bytes calldata secretProof) private returns (ebool firstDuress) {
         _consume(externalEuint256.unwrap(encSecret));
         ebool duress = FHE.not(FHE.eq(FHE.fromExternal(encSecret, secretProof), _verifier));
         firstDuress = FHE.and(duress, FHE.not(_latch));
         _latch = FHE.or(_latch, duress);
+        _pendingForced = duress;
+        FHE.allowThis(duress);
         FHE.allowThis(_latch);
         for (uint256 i = 0; i < _guardians.length; i++) {
             FHE.allow(_latch, _guardians[i]);
@@ -415,11 +420,20 @@ contract BluffVault is ZamaBscConfig {
         _advance(day);
         euint64 finalAmount = FHE.min(amount, _remaining(day, _window)); // any excess stays in the vault
         _addToBucket(day, finalAmount);
+        _lowerPocket(finalAmount);
 
         FHE.allowTransient(finalAmount, address(token));
         euint64 sent = token.confidentialTransfer(to, finalAmount);
         FHE.allow(sent, to);
         emit Released(to);
+    }
+
+    /// @dev A forced payment comes off the pocket too, so the fake credential shows a balance that went
+    /// down by what left, as a real one would. A real payment takes off zero: same operations, new handle.
+    function _lowerPocket(euint64 amount) private {
+        euint64 cut = FHE.select(_pendingForced, amount, FHE.asEuint64(0));
+        _pocket = FHE.sub(_pocket, FHE.min(cut, _pocket));
+        FHE.allowThis(_pocket);
     }
 
     function _clearPending() private {

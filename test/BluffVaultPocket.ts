@@ -11,7 +11,7 @@ const JUNK_BOUND = 2n ** 28n;
 void describe('Pocket balance', async function () {
   const f = await createFixture();
   const { fhevm, viem, owner, guardian, mallory, contact, contact2, bob, publicClient } = f;
-  const { deployFunded, makeVault, request, latchAsGuardian } = f;
+  const { deployFunded, makeVault, request, latchAsGuardian, wait, balanceOf, guardian2 } = f;
   type Vault = Awaited<ReturnType<typeof deployFunded>>['vault'];
   const reader = contact2.account.address; // stands in for the open tab's throwaway key: no role on the vault
 
@@ -111,6 +111,65 @@ void describe('Pocket balance', async function () {
     const s = await fhevm.helpers.encryptUint256({ value: REAL, ...as });
     const args = [s.externalEuint256, s.inputProof, reader] as const;
     await assert.rejects(vault.write.peek(args, { account: mallory.account }), /NotOwner/);
+  });
+
+  const LIMITS = [200_000_000n, 1_000_000_000n] as const;
+  const payOut = async (vault: Vault, amount: bigint, secret: bigint) => {
+    await request(vault, bob.account.address, amount, secret);
+    await wait(48 * 3600);
+    return publicClient.waitForTransactionReceipt({ hash: await vault.write.release() });
+  };
+
+  void it('a fake-PIN send comes off the pocket once it leaves, and off the real balance too', async function () {
+    const { vault, token } = await deployFunded(5_000_000_000n, ...LIMITS);
+    await request(vault, bob.account.address, 50_000_000n, DURESS);
+    assert.equal(await shown(vault, DURESS), POCKET); // still waiting, like a real balance
+    await wait(48 * 3600);
+    await vault.write.release();
+    assert.equal(await balanceOf(token, bob.account.address), 50_000_000n);
+    assert.equal(await shown(vault, DURESS), POCKET - 50_000_000n);
+    assert.equal(await shown(vault, REAL), 4_950_000_000n);
+    await payOut(vault, 20_000_000n, DURESS);
+    assert.equal(await shown(vault, DURESS), POCKET - 70_000_000n);
+  });
+
+  void it('a real-PIN send leaves the pocket alone; a wrong-PIN send lowers it', async function () {
+    const { vault } = await deployFunded(5_000_000_000n, ...LIMITS);
+    await payOut(vault, 50_000_000n, REAL);
+    assert.equal(await shown(vault, DURESS), POCKET);
+    await payOut(vault, 30_000_000n, GUESS);
+    assert.equal(await shown(vault, DURESS), POCKET - 30_000_000n);
+    await payOut(vault, 30_000_000n, REAL); // the flag doesn't carry over to the next send
+    assert.equal(await shown(vault, DURESS), POCKET - 30_000_000n);
+  });
+
+  void it('drops by what really left, and stops at zero', async function () {
+    const { vault } = await deployFunded(5_000_000_000n, 60_000_000n, 1_000_000_000n);
+    await payOut(vault, 100_000_000n, DURESS); // the daily limit lets 60 out
+    assert.equal(await shown(vault, DURESS), POCKET - 60_000_000n);
+    const big = await deployFunded(5_000_000_000n, ...LIMITS);
+    await payOut(big.vault, 180_000_000n, DURESS); // more than the pocket held
+    assert.equal(await shown(big.vault, DURESS), 0n);
+  });
+
+  void it('a send the guardians cancel leaves the pocket as it was', async function () {
+    const { vault } = await deployFunded(5_000_000_000n, ...LIMITS);
+    await request(vault, bob.account.address, 50_000_000n, DURESS);
+    await vault.write.proposeAction([0], { account: guardian.account });
+    await vault.write.approve([0n], { account: guardian2.account });
+    assert.equal(await vault.read.hasPending(), false);
+    assert.equal(await shown(vault, DURESS), POCKET);
+  });
+
+  void it('the payout looks the same on-chain for a real and a fake send', async function () {
+    const run = async (secret: bigint) => {
+      const { vault } = await deployFunded(5_000_000_000n, ...LIMITS);
+      const r = await payOut(vault, 50_000_000n, secret);
+      const hcu = await fhevm.computeTransactionHCU(r.transactionHash);
+      console.log(`      release: ${String(r.gasUsed)} gas, ${String(hcu.globalHCU)} HCU`);
+      return [hcu.globalHCU, hcu.maxHCUDepth, ...r.logs.map((l) => `${l.topics[0] ?? ''}:${String(l.data.length)}`)];
+    };
+    assert.deepEqual(await run(DURESS), await run(REAL));
   });
 
   void it('reports what a look costs', async function () {
