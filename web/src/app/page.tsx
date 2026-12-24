@@ -22,8 +22,8 @@ const STEPS = [
   },
   {
     n: "03",
-    title: "Your people get an SOS",
-    body: "Your note and location reach the people you picked. Nobody else can read it.",
+    title: "Your people stop it",
+    body: "They get your SOS note and location. Any two guardians can cancel the payment before it leaves.",
   },
 ];
 
