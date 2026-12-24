@@ -13,13 +13,20 @@ export const FACTORY_ABI = ${JSON.stringify(abi)} as const;
 );
 console.log(`wrote the factory ABI (${abi.length} entries)`);
 
+// The wallet contracts and the funding pool are deployed separately; each keeps its address until it is
+// deployed again.
 const DEPLOYED = 'ignition/deployments/chain-97/deployed_addresses.json';
 const deployed = existsSync(DEPLOYED) ? json(DEPLOYED) : {};
-const factory = deployed['BluffV7#BluffFactory'];
-const testFunds = deployed['BluffV7#TestFunds'];
-if (factory && testFunds) {
-  writeFileSync('web/src/data/contracts.json', `${JSON.stringify({ factory, testFunds }, null, 2)}\n`);
-  console.log(`factory    ${factory}\ntest funds ${testFunds}`);
-} else {
-  console.log('no v0.7 deployment found here, so the addresses were left as they are');
+const OUT = 'web/src/data/contracts.json';
+const known = json(OUT);
+const names = {
+  factory: 'BluffV7#BluffFactory',
+  testFunds: 'BluffV7#TestFunds',
+  pool: 'BluffPoolV1#BluffPool',
+  testPoolFunds: 'BluffPoolV1#TestPoolFunds',
+};
+for (const [name, id] of Object.entries(names)) {
+  if (deployed[id]) known[name] = deployed[id];
+  console.log(`${name.padEnd(14)} ${deployed[id] ?? 'not deployed here, left as it was'}`);
 }
+writeFileSync(OUT, `${JSON.stringify(known, null, 2)}\n`);

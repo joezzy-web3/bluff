@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { checkVault } from "../src/lib/bluffai/check.ts";
+import { MOST_PER_ROUND, runRound } from "../src/lib/pool/round.ts";
 import { handleMessage, JOIN_WAIT } from "../src/lib/bluffai/join.ts";
 import { memoryStore } from "../src/lib/bluffai/memory.ts";
 
@@ -321,5 +322,51 @@ void describe("The store on a developer's machine", () => {
     time += 10 ** 12;
     assert.equal(run(["GET", "plain"]), "EX");
     assert.deepEqual(run(["SMEMBERS", "set"]), ["b"]);
+  });
+});
+
+void describe("The pool's helper", () => {
+  function pool(count, over = {}) {
+    const names = Array.from({ length: count }, (_, i) => `v${String(i)}`);
+    const calls = { got: [], spent: 0 };
+    let seed = 7;
+    const d = {
+      vaults: async () => names,
+      waiting: async () => 1,
+      collect: async (vault) => void calls.got.push(vault),
+      budget: async () => 300 - calls.spent,
+      spend: async (n) => void (calls.spent += n),
+      random: () => (seed = (seed * 48271) % 2147483647) / 2147483647,
+      ...over,
+    };
+    return { d, calls, names };
+  }
+
+  void it("collects for every wallet after a deposit, in a different order each time", async () => {
+    const { d, calls, names } = pool(8);
+    await runRound(d);
+    const first = calls.got.splice(0);
+    await runRound(d);
+    assert.deepEqual([...first].sort(), names);
+    assert.notDeepEqual(first, calls.got);
+  });
+
+  void it("does nothing when nobody paid in, and leaves the rest for the next round", async () => {
+    const quiet = pool(5, { waiting: async () => 0 });
+    assert.deepEqual(await runRound(quiet.d), { sent: 0, left: 0 });
+    const { d, calls } = pool(20);
+    assert.deepEqual(await runRound(d), { sent: MOST_PER_ROUND, left: 20 - MOST_PER_ROUND });
+    assert.equal(calls.spent, MOST_PER_ROUND);
+  });
+
+  void it("stops at the day's budget, counts what it sent before a failure, and skips a broken wallet", async () => {
+    const low = pool(9, { budget: async () => 4 });
+    assert.equal((await runRound(low.d)).sent, 4);
+    let n = 0;
+    const bad = pool(5, { collect: async () => { if (++n === 3) throw new Error("LOW GAS"); } });
+    await assert.rejects(runRound(bad.d), /LOW GAS/u);
+    assert.equal(bad.calls.spent, 2);
+    const broken = pool(3, { waiting: async (v) => { if (v === "v1") throw new Error("gone"); return 1; } });
+    assert.equal((await runRound(broken.d)).sent, 2);
   });
 });

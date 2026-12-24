@@ -38,11 +38,13 @@ import {
 import { AddressAvatar } from "@/components/AddressAvatar";
 import { CreateVault } from "@/components/CreateVault";
 import { Logo } from "@/components/Logo";
+import { AmountPicker, usePayIn } from "@/components/PayIn";
 import { openWalletPicker } from "@/components/Providers";
 import { Button, Frame, line, Pill, Row, short, SubHeader } from "@/components/walletUi";
 import { pingBluffAi } from "@/lib/bluffai/client";
 import { bindSecret, currentLocation, deriveSecret, PIN_DIGITS } from "@/lib/credential";
 import { type Fhevm, getFhevm, userDecrypt } from "@/lib/fhe";
+import { collectGas, joinPool, POOL, POOL_ABI, POOL_AMOUNTS, poolOn } from "@/lib/pool/pool";
 import { CHAIN, DECIMALS, FEES, REGISTRY_ABI, TEST_FUNDS, TEST_FUNDS_ABI, VAULT as DEFAULT_VAULT, VAULT_ABI } from "@/lib/vault";
 import { activeOf, saveActive, saveVaults, type SavedVault, vaultsOf } from "@/lib/vaultList";
 
@@ -411,6 +413,11 @@ export function WalletApp() {
     if (isOwner && pc) void getFhevm(pc).catch(() => undefined);
   }, [isOwner, pc]);
 
+  // The pool's helper collects for every wallet at once, so each one signs up on opening, not on paying in.
+  useEffect(() => {
+    if (isOwner && active && !vault.older) joinPool(active);
+  }, [isOwner, active, vault.older]);
+
   // The asset shows as Verified only if Zama's wrapper registry lists it right now.
   useEffect(() => {
     if (!pc || !vault.token || !vault.registry || /^0x0+$/u.test(vault.registry)) return;
@@ -529,6 +536,48 @@ export function WalletApp() {
     } finally {
       setBusy(false);
       setProgress("");
+    }
+  };
+
+  const payIn = usePayIn(pc, walletClient as never, address);
+  const addPrivately = async () => {
+    if (!(await payIn.pay(vaultAddr))) return;
+    toast.success("On its way. It arrives in a few minutes.");
+    setBalance(undefined);
+    setScreen("home");
+  };
+  const copyFundLink = async () => {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/fund#${vaultAddr}`);
+      toast.success("Link copied. Open it where your other wallet is.");
+    } catch {
+      toast.error("Couldn't copy");
+    }
+  };
+  /** The helper normally does this for everyone; anyone can always do it alone. */
+  const collectNow = async () => {
+    if (!pc || !walletClient) return;
+    setBusy(true);
+    try {
+      const [from, to] = await pc.readContract({ address: POOL, abi: POOL_ABI, functionName: "nextFor", args: [vaultAddr] });
+      if (from === to) return void toast("Everything has been collected");
+      const hash = await walletClient.writeContract({
+        address: POOL,
+        abi: POOL_ABI,
+        functionName: "collect",
+        args: [vaultAddr],
+        gas: collectGas(Number(to - from)),
+        chain: CHAIN,
+        ...FEES,
+      });
+      const receipt = await pc.waitForTransactionReceipt({ hash });
+      if (receipt.status !== "success") throw new Error("Didn't go through. Try again.");
+      setBalance(undefined);
+      toast.success("Collected");
+    } catch (e) {
+      toast.error(errorText(e, "Couldn't collect"));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -831,6 +880,51 @@ export function WalletApp() {
             Show balance
           </Button>
           {credentialSwitch}
+        </div>
+      </Frame>
+    );
+  }
+
+  if (screen === "add" && poolOn && !vault.older) {
+    const working = busy || Boolean(payIn.progress);
+    return (
+      <Frame header={<SubHeader title="Add funds" onBack={working ? undefined : () => setScreen("home")} />}>
+        <div className="flex flex-col items-center gap-2 pt-2">
+          <Coin confidential size={56} />
+          <span className="text-5xl font-semibold tracking-[-.03em]">
+            {POOL_AMOUNTS[payIn.size].toLocaleString("en-US")}
+          </span>
+          <span className="text-xs text-dim">Test USDC · free on testnet</span>
+        </div>
+        <AmountPicker size={payIn.size} onPick={payIn.setSize} disabled={working} />
+        <div className="flex flex-col">
+          <Row k="Goes through" v="Shared pool" sub="nobody sees whose it is" />
+          <Row k="Arrives" v="In a few minutes" />
+          <Row k="Network fee" v="≈ 0.0001 tBNB" sub="1 confirmation" />
+        </div>
+        <button
+          type="button"
+          onClick={() => void copyFundLink()}
+          className={`flex items-center justify-between gap-3 rounded-2xl border ${line} p-4 text-left hover:border-chalk/40`}
+        >
+          <span className="flex flex-col gap-0.5">
+            <span className="text-sm font-semibold">Pay from another wallet</span>
+            <span className="text-xs text-dim">More private: your usual wallet stays out of it.</span>
+          </span>
+          <Copy className="size-[18px] shrink-0 text-dim" aria-hidden="true" />
+        </button>
+        <div className="mt-auto flex flex-col gap-3">
+          <Button onClick={() => void addPrivately()} disabled={working}>
+            {payIn.progress ? `${payIn.progress}…` : "Add funds"}
+          </Button>
+          <button
+            type="button"
+            onClick={() => void collectNow()}
+            disabled={working}
+            className="py-1 text-sm text-dim hover:text-chalk disabled:opacity-40"
+          >
+            {busy ? "Collecting…" : "Not here yet? Collect it now"}
+          </button>
         </div>
       </Frame>
     );

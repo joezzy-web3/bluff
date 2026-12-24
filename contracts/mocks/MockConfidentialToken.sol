@@ -29,7 +29,7 @@ contract MockConfidentialToken is ZamaBscConfig {
         FHE.allow(transferred, msg.sender);
     }
 
-    function _credit(address to, euint64 amount) private {
+    function _credit(address to, euint64 amount) internal {
         euint64 newTo = FHE.add(_balances[to], amount);
         _balances[to] = newTo;
         FHE.allowThis(newTo);

@@ -66,7 +66,19 @@ async function sentKey(vault: string, event: string, chatId: string) {
   return `bai:sent:${v(vault)}:${event}:${id}`;
 }
 
+const spentKey = () => `pool:spent:${Math.floor(Date.now() / 86_400_000)}`;
+
 export const store = {
+  /** The funding pool's helper: every wallet it collects for, and how much it has done today. */
+  joinPool: (vault: string) => redis(["SADD", "pool:vaults", v(vault)]),
+  poolVaults: () => redis<string[]>(["SMEMBERS", "pool:vaults"]),
+  poolLeft: async (perDay: number) => Math.max(0, perDay - Number((await redis<string | null>(["GET", spentKey()])) ?? 0)),
+  /** Only ever called by the one round that holds the lock. */
+  async poolSpend(count: number) {
+    const spent = Number((await redis<string | null>(["GET", spentKey()])) ?? 0);
+    await redis(["SET", spentKey(), String(spent + count), "EX", 2 * 86_400]);
+  },
+
   watch: (vault: string) => redis(["SADD", "bai:vaults", v(vault)]),
   unwatch: (vault: string) => redis(["SREM", "bai:vaults", v(vault)]),
   /** Held for one check, and for 20 seconds after it, so nobody can keep a vault's checks running non-stop. */

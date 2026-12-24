@@ -1,8 +1,9 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 
 import { runCheck } from "@/lib/bluffai/chain";
 import { bluffAi, bluffAiReady, sameSecret } from "@/lib/bluffai/config";
 import { store } from "@/lib/bluffai/store";
+import { collectForAll } from "@/lib/pool/helper";
 
 export const maxDuration = 60;
 
@@ -12,6 +13,7 @@ export async function GET(req: Request) {
   if (!sameSecret(req.headers.get("authorization"), bluffAi.cronSecret && `Bearer ${bluffAi.cronSecret}`)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
+  after(() => collectForAll().catch((e: unknown) => console.error("[pool]", (e as Error).message)));
   if (!bluffAiReady()) return NextResponse.json({ checked: 0 });
   const vaults = await store.watched();
   // Side by side, so one slow vault can't use up the others' time.
