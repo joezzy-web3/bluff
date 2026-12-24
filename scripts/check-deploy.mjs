@@ -1,5 +1,5 @@
-// Proves the live contracts are exactly this repository's code: compares the code on-chain with what
-// `npm run compile` produces here, and reads their fixed settings. Reads only; needs no key.
+// Proves the live contracts are exactly this repository's code: compares every instruction
+// on-chain with what `npm run compile` produces here, and reads their fixed settings. Reads only; needs no key.
 // Usage: npm run compile && npm run check:deploy
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createPublicClient, getAddress, http, isAddress } from 'viem';
@@ -16,13 +16,16 @@ const artifact = (name) => {
   if (!existsSync(dir)) throw new Error('run npm run compile first');
   return json(`${dir}/${readdirSync(dir).find((f) => f === `${name}.json`)}`);
 };
-/** The code with every constructor-set value blanked, so only the program itself is compared. */
+/** The code with every constructor-set value blanked, and without the compiler's note at the end: a hash of
+ * the build settings that never runs, and that differs between a deploy build and `npm run compile`. The
+ * last two bytes give its length. */
 const program = (code, { immutableReferences = {} }) => {
   let hex = code.slice(2).toLowerCase();
   for (const { start, length } of Object.values(immutableReferences).flat()) {
     hex = hex.slice(0, start * 2) + '0'.repeat(length * 2) + hex.slice((start + length) * 2);
   }
-  return hex;
+  const note = parseInt(hex.slice(-4), 16) + 2;
+  return hex.slice(0, -2 * note);
 };
 
 let good = true;
@@ -33,7 +36,9 @@ const say = (ok, text) => {
 const same = async (name, address) => {
   if (!isAddress(address) || /^0x0+$/u.test(address)) return say(false, `${name}: no address yet`);
   const [code, a] = [await client.getCode({ address }), artifact(name)];
-  say(Boolean(code) && program(code, a) === program(a.deployedBytecode, a), `${name} at ${address} is this code`);
+  if (!code) return say(false, `${name}: the network shows no contract at ${address}. Try again in a minute.`);
+  const ok = program(code, a) === program(a.deployedBytecode, a);
+  say(ok, `${name} at ${address} ${ok ? 'is' : 'is NOT'} this code`);
 };
 const read = (name, address, functionName) => client.readContract({ address, abi: artifact(name).abi, functionName });
 const is = (value, wanted, text) => say(getAddress(value) === getAddress(wanted), text);
