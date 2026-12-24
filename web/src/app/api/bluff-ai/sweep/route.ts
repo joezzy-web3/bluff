@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { runCheck } from "@/lib/bluffai/chain";
-import { bluffAi, bluffAiReady } from "@/lib/bluffai/config";
+import { bluffAi, bluffAiReady, sameSecret } from "@/lib/bluffai/config";
 import { store } from "@/lib/bluffai/store";
 
 export const maxDuration = 60;
@@ -9,7 +9,7 @@ export const maxDuration = 60;
 // The backup: a timer (Cloudflare, with GitHub Actions behind it) calls this every few minutes in case the phone
 // never pinged, for example because it was switched off right after the send.
 export async function GET(req: Request) {
-  if (!bluffAi.cronSecret || req.headers.get("authorization") !== `Bearer ${bluffAi.cronSecret}`) {
+  if (!sameSecret(req.headers.get("authorization"), bluffAi.cronSecret && `Bearer ${bluffAi.cronSecret}`)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   if (!bluffAiReady()) return NextResponse.json({ checked: 0 });

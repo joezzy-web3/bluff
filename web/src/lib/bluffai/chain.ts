@@ -2,12 +2,12 @@ import "server-only";
 
 import { bscTestnet as fheBscTestnet } from "@fhevm/sdk/chains";
 import { createFhevmDecryptClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig } from "@fhevm/sdk/viem";
-import { createPublicClient, createWalletClient, http, parseAbi, type PublicClient } from "viem";
+import { BaseError, ContractFunctionRevertedError, createPublicClient, createWalletClient, http, parseAbi, type PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
 import { unpackLocation, unpackNote } from "@/lib/credential";
 import { userDecrypt } from "@/lib/fhe";
-import { CANCEL, readStopState, untouched } from "@/lib/stop";
+import { CANCEL, ownerChanges, readStopState, untouched } from "@/lib/stop";
 import { CHAIN, FACTORY, FEES, VAULT_ABI } from "@/lib/vault";
 
 import { checkVault, type Deps } from "./check";
@@ -84,6 +84,12 @@ export async function runCheck(vault: `0x${string}`): Promise<string> {
   }
 }
 
+/** A transaction that was mined but failed is a failure: the next check tries again. */
+async function mined(hash: `0x${string}`) {
+  const receipt = await publicClient.waitForTransactionReceipt({ hash });
+  if (receipt.status !== "success") throw new Error("a guardian transaction failed");
+}
+
 /** The real-world pieces for checkVault: this chain, Zama's relayer, the store, Telegram, the model. */
 export function liveDeps(vault: `0x${string}`): Deps {
   const contact = privateKeyToAccount(bluffAi.contactKey!);
@@ -105,23 +111,26 @@ export function liveDeps(vault: `0x${string}`): Deps {
     },
     async decrypt() {
       const client = await getFhevm();
-      const latch = await read<`0x${string}`>(vault, "latchHandle");
-      if (ZERO.test(latch)) return { raised: false };
+      const [latch, payment] = await Promise.all([
+        read<`0x${string}`>(vault, "latchHandle"),
+        read<`0x${string}`>(vault, "pendingForcedHandle"),
+      ]);
       const [note, first, latest] = await read<readonly [readonly `0x${string}`[], `0x${string}`, `0x${string}`]>(
         vault,
         "alertHandles",
       );
       const extra = [...note, first, latest].some((h) => ZERO.test(h)) ? [] : [...note, first, latest];
       // Well inside the 60 s a check gets. If Zama isn't ready, this fails and the next check tries again.
-      const values = await userDecrypt(client, [latch, ...extra], vault, signer as never, { waitMs: 20_000, limitMs: 40_000 });
-      if (values[0] !== true) return { raised: false };
-      if (values.length !== 7) return { raised: true, alert: {} };
+      const values = await userDecrypt(client, [latch, payment, ...extra], vault, signer as never, { waitMs: 20_000, limitMs: 40_000 });
+      const [raised, forced] = [values[0] === true, values[1] === true];
+      if (!raised || values.length !== 8) return { raised, forced, alert: {} };
       return {
-        raised: true,
+        raised,
+        forced,
         alert: {
-          note: unpackNote(values.slice(1, 5).map((v) => BigInt(v as bigint))) || undefined,
-          first: place(values[5]),
-          latest: place(values[6]),
+          note: unpackNote(values.slice(2, 6).map((v) => BigInt(v as bigint))) || undefined,
+          first: place(values[6]),
+          latest: place(values[7]),
         },
       };
     },
@@ -132,7 +141,7 @@ export function liveDeps(vault: `0x${string}`): Deps {
     },
     async approve(id) {
       const hash = await wallet.writeContract({ address: vault, abi: VAULT_ABI, functionName: "approve", args: [id], gas: GAS_LIMIT, ...FEES });
-      await publicClient.waitForTransactionReceipt({ hash });
+      await mined(hash);
     },
     async proposeStop() {
       const hash = await wallet.writeContract({
@@ -143,11 +152,33 @@ export function liveDeps(vault: `0x${string}`): Deps {
         gas: GAS_LIMIT,
         ...FEES,
       });
-      await publicClient.waitForTransactionReceipt({ hash });
+      await mined(hash);
     },
     watch: () => store.watch(vault),
     known: (latch) => store.known(vault, latch),
-    remember: (latch, raised) => store.remember(vault, latch, raised),
+    remember: (latch, raised, forced) => store.remember(vault, latch, raised, forced),
+    async changes() {
+      const from = await store.cursor(vault);
+      const count = await read<bigint>(vault, "proposalCount");
+      const to = count > from + 40n ? from + 40n : count; // the rest at the next check
+      const live = await Promise.all(
+        (await ownerChanges(publicClient, vault, from, to)).map(async ({ id }) => {
+          const call = { address: vault, abi: VAULT_ABI, functionName: "veto", args: [id], account: guardian } as const;
+          try {
+            await publicClient.simulateContract(call);
+            return id;
+          } catch (e) {
+            if (e instanceof BaseError && e.walk((x) => x instanceof ContractFunctionRevertedError)) return undefined; // over, or already done
+            throw e; // a network problem: look again at the next check
+          }
+        }),
+      );
+      return { ids: live.filter((id) => id !== undefined), done: () => store.setCursor(vault, to) };
+    },
+    async veto(id) {
+      const hash = await wallet.writeContract({ address: vault, abi: VAULT_ABI, functionName: "veto", args: [id], gas: GAS_LIMIT, ...FEES });
+      await mined(hash);
+    },
     incident: () => store.incident(vault),
     endIncident: () => store.endIncident(vault),
     claim: (event, chatId) => store.claimAlert(vault, event, chatId),

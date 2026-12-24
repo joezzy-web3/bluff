@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { bindSecret } from '../lib/credential.js';
 import { createFixture, DAY, DURESS, HOUR, REAL } from './helpers/fixture.js';
 
 // One test per finding from the v0.4 audits.
@@ -34,7 +35,8 @@ void describe('BluffVault audit fixes (v0.5)', async function () {
     const who = { contractAddress: vault.address, userAddress: owner.account.address };
     return {
       u64: (value: bigint) => fhevm.helpers.encryptUint64({ value, ...who }),
-      u256: (value: bigint) => fhevm.helpers.encryptUint256({ value, ...who }),
+      u256: (value: bigint) =>
+        fhevm.helpers.encryptUint256({ value: bindSecret(value, vault.address, 'send', bob.account.address), ...who }),
     };
   }
 

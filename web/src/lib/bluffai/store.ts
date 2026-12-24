@@ -122,14 +122,17 @@ export const store = {
     const key = await sentKey(vault, event, chatId);
     await redis(sent ? ["SET", key, "sent", "EX", 30 * 86_400] : ["DEL", key]);
   },
-  /** What the last alarm handle said. The handle is public; the answer is one bit, sealed like the chat ids. */
+  /** What the last alarm handle said. The handle is public; the answer is sealed like the chat ids. */
   async known(vault: string, latch: string) {
     const sealed = await redis<string | null>(["GET", `bai:latch:${v(vault)}`]);
-    const [handle, raised] = ((sealed && (await open(sealed))) ?? "").split("|");
-    return handle === latch ? raised === "1" : undefined;
+    const [handle, raised, forced] = ((sealed && (await open(sealed))) ?? "").split("|");
+    return handle === latch ? { raised: raised === "1", forced: forced === "1" } : undefined;
   },
-  remember: async (vault: string, latch: string, raised: boolean) =>
-    redis(["SET", `bai:latch:${v(vault)}`, await seal(`${latch}|${raised ? "1" : "0"}`), "EX", 90 * 86_400]),
+  remember: async (vault: string, latch: string, raised: boolean, forced: boolean) =>
+    redis(["SET", `bai:latch:${v(vault)}`, await seal(`${latch}|${raised ? 1 : 0}|${forced ? 1 : 0}`), "EX", 90 * 86_400]),
+  /** How many of the vault's proposals have been looked at. */
+  cursor: async (vault: string) => BigInt((await redis<string | null>(["GET", `bai:props:${v(vault)}`])) ?? 0),
+  setCursor: (vault: string, count: bigint) => redis(["SET", `bai:props:${v(vault)}`, String(count)]),
   /** When this alarm was first seen. The first call sets it. */
   async incident(vault: string) {
     const key = `bai:incident:${v(vault)}`;

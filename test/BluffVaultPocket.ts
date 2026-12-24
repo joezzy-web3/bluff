@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { parseEventLogs } from 'viem';
 
+import { bindSecret } from '../lib/credential.js';
 import { createFixture, DAY, DURESS, LAGOS, POCKET, REAL } from './helpers/fixture.js';
 
 // v0.7: reading the balance takes a credential, and the contract decides what to show for it.
@@ -11,14 +12,14 @@ const JUNK_BOUND = 2n ** 28n;
 void describe('Pocket balance', async function () {
   const f = await createFixture();
   const { fhevm, viem, owner, guardian, mallory, contact, contact2, bob, publicClient } = f;
-  const { deployFunded, makeVault, request, latchAsGuardian, wait, balanceOf, guardian2 } = f;
+  const { deployFunded, makeVault, request, latchAsGuardian, wait, balanceOf, guardian2, pendingAmount } = f;
   type Vault = Awaited<ReturnType<typeof deployFunded>>['vault'];
   const reader = contact2.account.address; // stands in for the open tab's throwaway key: no role on the vault
 
   async function sealLook(vault: Vault, secret: bigint, location: bigint, user: `0x${string}` = owner.account.address) {
     const enc = await fhevm.client.encryptValues({
       values: [
-        { type: 'euint256', value: secret },
+        { type: 'euint256', value: bindSecret(secret, vault.address, 'look', reader) },
         { type: 'euint64', value: location },
       ],
       contractAddress: vault.address,
@@ -252,6 +253,119 @@ void describe('Pocket balance', async function () {
     assert.deepEqual(await run(DURESS), await run(REAL));
   });
 
+  void it('[external H-1] a PIN copied from a waiting transaction only works for what the owner meant', async function () {
+    const { vault, token } = await deployFunded(5_000_000_000n, 200_000_000n, 1_000_000_000n);
+    const who = { contractAddress: vault.address, userAddress: owner.account.address };
+    const thief = mallory.account.address;
+    const send = async (to: `0x${string}`, s: `0x${string}`, proof: `0x${string}`) => {
+      const a = await fhevm.helpers.encryptUint64({ value: 180_000_000n, ...who });
+      const l = await fhevm.helpers.encryptUint64({ value: 0n, ...who });
+      await vault.write.request([to, a.externalEuint64, a.inputProof, s, proof, l.externalEuint64, l.inputProof]);
+      return pendingAmount(vault);
+    };
+    const cancel = async () => {
+      await vault.write.proposeAction([0], { account: guardian.account });
+      await vault.write.proposeAction([0], { account: guardian2.account });
+    };
+    // Taken from a real-PIN look that never landed, and spent as a send: a wrong PIN, capped and loud.
+    const look = await sealLook(vault, REAL, 0n);
+    assert.equal(await send(thief, look[0], look[2]), POCKET);
+    assert.equal(await latchAsGuardian(vault), true);
+    await cancel();
+    // Taken from a real-PIN send to bob, and pointed at the thief.
+    const toBob = await fhevm.helpers.encryptUint256({
+      value: bindSecret(REAL, vault.address, 'send', bob.account.address),
+      ...who,
+    });
+    assert.equal(await send(thief, toBob.externalEuint256, toBob.inputProof), POCKET);
+    await cancel();
+    // Taken from a real-PIN look, with the thief as the reader: a random amount, not the balance.
+    const other = await sealLook(vault, REAL, 0n);
+    const hash = await vault.write.peek([other[0], other[1], other[2], thief]);
+    const { logs } = await publicClient.waitForTransactionReceipt({ hash });
+    const [log] = parseEventLogs({ abi: vault.abi, logs, eventName: 'Peeked' });
+    assert.ok((await read(vault, log.args.shown, thief)) < JUNK_BOUND);
+    assert.equal(await balanceOf(token, thief).catch(() => 0n), 0n);
+  });
+
+  void it('[external M-1] after an incident, guardians and contacts can tell a real payment from a forced one', async function () {
+    const { vault } = await deployFunded(5_000_000_000n);
+    const forced = async (user: `0x${string}`) =>
+      fhevm.helpers.decryptBool({
+        ebool: await vault.read.pendingForcedHandle(),
+        contractAddress: vault.address,
+        userAddress: user,
+      });
+    await request(vault, bob.account.address, 1n, DURESS);
+    assert.equal(await forced(guardian.account.address), true);
+    await vault.write.proposeAction([0], { account: guardian.account });
+    await vault.write.proposeAction([0], { account: guardian2.account });
+    await request(vault, bob.account.address, 1n, REAL);
+    assert.equal(await latchAsGuardian(vault), true, 'the alarm stays on until guardians reset it');
+    for (const who of [guardian, guardian2, contact]) assert.equal(await forced(who.account.address), false);
+    for (const who of [owner, mallory, bob]) await assert.rejects(forced(who.account.address));
+  });
+
+  void it('[external M-2] guardians can open the limits they are asked to approve; nobody else can', async function () {
+    const { vault } = await deployFunded();
+    const as = { contractAddress: vault.address, userAddress: guardian.account.address };
+    const day = await fhevm.helpers.encryptUint64({ value: 111n, ...as });
+    const window = await fhevm.helpers.encryptUint64({ value: 222n, ...as });
+    await vault.write.proposeCaps([day.externalEuint64, day.inputProof, window.externalEuint64, window.inputProof], {
+      account: guardian.account,
+    });
+    const [d, w] = await vault.read.proposedCaps([0n]);
+    assert.equal(await read(vault, d, guardian2.account.address), 111n);
+    assert.equal(await read(vault, w, guardian2.account.address), 222n);
+    for (const who of [owner, contact, mallory]) await assert.rejects(read(vault, d, who.account.address));
+  });
+
+  void it('[external L-2] a payment has one open cancel, so a second guardian always finishes it', async function () {
+    const { vault } = await deployFunded(5_000_000_000n);
+    await request(vault, bob.account.address, 1n, DURESS);
+    await vault.write.proposeAction([0], { account: guardian.account });
+    for (let i = 0; i < 6; i++) await vault.write.proposeAction([2], { account: guardian.account }); // spam
+    await assert.rejects(vault.write.proposeAction([0], { account: guardian.account }), /AlreadyApproved/);
+    assert.deepEqual(await vault.read.openCancel(), [0n, true]);
+    await vault.write.proposeAction([0], { account: guardian2.account }); // didn't know one was open
+    assert.equal(await vault.read.hasPending(), false);
+    await request(vault, bob.account.address, 1n, DURESS);
+    assert.equal((await vault.read.openCancel())[1], false); // the next payment starts clean
+    await vault.write.proposeAction([0], { account: guardian2.account });
+    assert.equal(await vault.read.hasPending(), true);
+  });
+
+  void it('[external] a pocket replaced while a forced payment waits still caps it', async function () {
+    const token = await viem.deployContract('MockConfidentialToken');
+    const { vault } = await makeVault(token.address, {
+      holds: [7n * DAY, 3600n, DAY],
+      capDay: 200_000_000n,
+      capWindow: 1_000_000_000n,
+    });
+    await token.write.mint([vault.address, 5_000_000_000n]);
+    await request(vault, bob.account.address, 100_000_000n, DURESS);
+    const enc = await fhevm.client.encryptValues({
+      values: [
+        { type: 'euint256', value: REAL },
+        { type: 'euint256', value: DURESS },
+        { type: 'euint64', value: 20_000_000n },
+      ],
+      contractAddress: vault.address,
+      userAddress: owner.account.address,
+    });
+    const [v, d, k] = enc.encryptedValues as unknown as `0x${string}`[];
+    await vault.write.proposeCredential([v, d, k, enc.inputProof as unknown as `0x${string}`]);
+    await vault.write.approve([0n], { account: guardian.account });
+    await vault.write.approve([0n], { account: guardian2.account });
+    await wait(72 * 3600);
+    await vault.write.execute([0n]);
+    assert.equal(await shown(vault, DURESS), 20_000_000n);
+    await wait(4 * 24 * 3600);
+    await vault.write.release();
+    assert.equal(await balanceOf(token, bob.account.address), 20_000_000n);
+    assert.equal(await shown(vault, DURESS), 0n);
+  });
+
   void it('[audit] looks are limited per day, so a stolen key cannot try PINs in silence', async function () {
     const { vault } = await deployFunded(5_000_000_000n);
     // The attack: a wrong PIN shows a new amount each time, a right one repeats, and only the fake one alerts anybody.
@@ -295,7 +409,7 @@ void describe('Pocket balance', async function () {
       await see((await request(vault, bob.account.address, amount, secret)).transactionHash);
       const day = (await vault.read.releaseAt()) / DAY;
       const quote = min(amount, left(day), balance, secret === REAL ? amount : pocket);
-      assert.equal(await f.pendingAmount(vault), quote, `quote ${String(i)}`);
+      assert.equal(await pendingAmount(vault), quote, `quote ${String(i)}`);
       await wait(48 * 3600);
       if (i % 4 === 3) {
         await vault.write.proposeAction([0], { account: guardian.account });

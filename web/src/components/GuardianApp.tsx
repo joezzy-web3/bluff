@@ -5,7 +5,7 @@ import { Copy, LogIn, LogOut, Send } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { isAddress, type PublicClient } from "viem";
+import { isAddress, type PublicClient, parseEventLogs } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   useAccount,
@@ -23,7 +23,7 @@ import { openWalletPicker } from "@/components/Providers";
 import { SiteLinks } from "@/components/SiteLinks";
 import { useBluffAiOn } from "@/lib/bluffai/client";
 import { unpackLocation, unpackNote } from "@/lib/credential";
-import { CANCEL, readStopState, untouched, type StopState } from "@/lib/stop";
+import { CANCEL, ownerChanges, readStopState, type StopState, untouched } from "@/lib/stop";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
 import { CHAIN, FEES, VAULT, VAULT_ABI } from "@/lib/vault";
 import { activeOf, type SavedVault, vaultsOf } from "@/lib/vaultList";
@@ -339,6 +339,8 @@ export function GuardianApp() {
   const [checking, setChecking] = useState(false);
   const [alarm, setAlarm] = useState<boolean>();
   const [alert, setAlert] = useState<Alert>();
+  /** Whether the latest payment used a wrong PIN. The alarm stays on after an incident; this doesn't. */
+  const [forced, setForced] = useState<boolean>();
   const [stopping, setStopping] = useState(false);
   const [now, setNow] = useState(0);
   useEffect(() => {
@@ -362,11 +364,15 @@ export function GuardianApp() {
     try {
       if (await untouched(publicClient as PublicClient, vaultAddr)) {
         setAlarm(false);
+        setForced(false);
         setAlert(undefined);
         return;
       }
       const fhevm = await getFhevm(publicClient as PublicClient);
       const latch = await publicClient.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "latchHandle" });
+      const payment = await publicClient
+        .readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "pendingForcedHandle" })
+        .catch(() => undefined); // vaults from before v0.7
       const handles: `0x${string}`[] = [latch];
       let alertHandles: readonly [readonly `0x${string}`[], `0x${string}`, `0x${string}`] | undefined;
       if (isContact) {
@@ -377,7 +383,8 @@ export function GuardianApp() {
       const signer = helper
         ? { account: { address: helper.address }, signTypedData: (d: never) => helper.signTypedData(d) }
         : walletClient;
-      const values = await userDecrypt(fhevm, handles, vaultAddr, signer as never);
+      const values = await userDecrypt(fhevm, payment ? [...handles, payment] : handles, vaultAddr, signer as never);
+      setForced(payment ? values.pop() === true : undefined);
       const raised = values[0] === true;
       setAlarm(raised);
       if (raised && values.length === 7) {
@@ -415,11 +422,44 @@ export function GuardianApp() {
       const hash = open
         ? await walletClient.writeContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "approve", args: [open.id], chain: CHAIN, ...FEES })
         : await walletClient.writeContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "proposeAction", args: [CANCEL], chain: CHAIN, ...FEES });
-      await publicClient.waitForTransactionReceipt({ hash });
-      const { data: after } = await refetch();
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+      await refetch();
       await stopState.refetch();
-      const stillPending = Boolean(after?.[2]?.result);
-      toast.success(stillPending ? "Your approval is in. Waiting for one more guardian." : "Transfer stopped");
+      const stopped = parseEventLogs({ abi: VAULT_ABI, logs: receipt.logs, eventName: "Cancelled" }).length > 0;
+      if (receipt.status !== "success") toast.error("That didn't go through. The payment may have left already.");
+      else toast.success(stopped ? "Transfer stopped" : "Your approval is in. Waiting for one more guardian.");
+    } catch (e) {
+      const msg = (e as Error).message.split("\n")[0] ?? "Failed";
+      toast.error(/rejected|denied/iu.test(msg) ? "Cancelled in wallet" : msg.slice(0, 140));
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  const changes = useQuery({
+    queryKey: ["owner-changes", vaultAddr],
+    enabled: Boolean(publicClient) && isGuardian,
+    refetchInterval: 60_000,
+    queryFn: async () => {
+      const pc = publicClient as PublicClient;
+      const count = await pc.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "proposalCount" });
+      const live = await ownerChanges(pc, vaultAddr, count > 30n ? count - 30n : 0n, count);
+      const mineToo = live.map(({ id }) =>
+        pc.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "vetoedBy", args: [id, me as `0x${string}`] }),
+      );
+      const done = await Promise.all(mineToo);
+      return live.map((c, i) => ({ ...c, mine: done[i] }));
+    },
+  });
+  const object = async (id: bigint) => {
+    if (!publicClient || !walletClient) return;
+    setStopping(true);
+    try {
+      const hash = await walletClient.writeContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "veto", args: [id], chain: CHAIN, ...FEES });
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+      if (receipt.status === "success") toast.success("Your objection is in");
+      else toast.error("That didn't go through");
+      await changes.refetch();
     } catch (e) {
       const msg = (e as Error).message.split("\n")[0] ?? "Failed";
       toast.error(/rejected|denied/iu.test(msg) ? "Cancelled in wallet" : msg.slice(0, 140));
@@ -588,6 +628,11 @@ export function GuardianApp() {
           <>
             <div className="mt-2 font-sans text-2xl font-medium">To {short(pendingTo)}</div>
             <div className="mt-1 text-dim">{left > 0 ? `Arrives in ${h} h ${m} m` : "Can be released now"}</div>
+            {forced !== undefined && (
+              <div className={`mt-2 font-bold ${forced ? "text-alarm" : "text-chalk"}`}>
+                {forced ? "SENT WITH A WRONG PIN" : "SENT WITH THE REAL PIN"}
+              </div>
+            )}
             <div className="mt-5 mb-5 border-t-2 border-dashed border-chalk/50" />
             {stopState.data ? <StopProgress state={stopState.data} me={address} /> : <span className="text-dim">Loading approvals…</span>}
             {isGuardian && helper && (
@@ -616,6 +661,22 @@ export function GuardianApp() {
           <div className="mt-2 font-sans text-2xl font-medium text-dim">None</div>
         )}
       </Hud>
+
+      {(changes.data ?? []).map((c) => (
+        <Hud key={String(c.id)} className="border-gold p-6">
+          <span className="text-gold">GUARDIAN CHANGE ASKED FOR</span>
+          <div className="mt-2 font-sans text-2xl font-medium">New guardian {short(c.newGuardian)}</div>
+          <p className="mt-1 text-dim">Ask your friend in person. If it wasn&apos;t them, their key may be stolen.</p>
+          <p className="mt-1 text-dim">Objections: {c.vetoes} / 2</p>
+          {!helper && (
+            <div className="mt-5 max-w-sm">
+              <Button danger={!c.mine} ghost={c.mine} onClick={() => void object(c.id)} disabled={c.mine || stopping}>
+                {c.mine ? "YOU OBJECTED" : "OBJECT"}
+              </Button>
+            </div>
+          )}
+        </Hud>
+      ))}
     </Shell>
   );
 }

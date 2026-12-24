@@ -90,7 +90,9 @@ contract BluffVault is ZamaBscConfig {
     euint64 private _pocket; // contract-only: what peek answers to the fake credential
     ebool private _latch; // guardians and contacts only: the owner never gets access
     euint64 private _pending;
-    ebool private _pendingForced; // contract-only: the pending request didn't use the real credential
+    /// @dev The pending request didn't use the real credential. Guardians and contacts read it, so after an
+    /// incident they can still tell a real payment from a forced one while the alarm is on.
+    ebool private _pendingForced;
 
     // Alert views: zero outside duress, readable by alert contacts only.
     euint256[4] private _note;
@@ -164,6 +166,8 @@ contract BluffVault is ZamaBscConfig {
     }
 
     Proposal[] private _proposals;
+    uint256 private _cancelId; // the newest cancel; one is open at a time
+    uint64 private _cancelMark; // requestCount of the payment it belongs to
     mapping(uint256 => mapping(address => bool)) public approvedBy;
     mapping(uint256 => mapping(address => bool)) public vetoedBy;
     mapping(Action => uint64) public actionNonce;
@@ -280,6 +284,14 @@ contract BluffVault is ZamaBscConfig {
         _usedInput[handle] = true;
     }
 
+    /// @dev Opens a credential that was encrypted for one use only: the caller XORs it with `tag`, which
+    /// names the action and its recipient or reader. A ciphertext copied from a waiting transaction
+    /// still works for that same action, and anywhere else reads as a wrong credential.
+    function _credential(externalEuint256 enc, bytes calldata proof, bytes32 tag) private returns (euint256) {
+        _consume(externalEuint256.unwrap(enc));
+        return FHE.xor(FHE.fromExternal(enc, proof), uint256(tag));
+    }
+
     /// @dev The credentials, the pocket, the ceilings and the SOS note. The note is written here and
     /// nowhere else, so it can never be rewritten.
     function _setSecrets(Sealed calldata s) private {
@@ -316,6 +328,7 @@ contract BluffVault is ZamaBscConfig {
     /// PIN can't tell the other two apart. The fake credential also raises the alarm, before any money
     /// moves; a wrong one doesn't, because at home that is a typo. The same operations run for all
     /// three, and every look carries an encrypted location.
+    /// @param encSecret The credential, bound to this look: see useTag.
     /// @param reader The only account that can decrypt the answer. The app passes a key made in the
     /// open tab and thrown away with it, so the owner's own key never holds a right to a balance.
     function peek(
@@ -329,8 +342,7 @@ contract BluffVault is ZamaBscConfig {
         if (_looks >= MAX_LOOKS) revert TooManyLooks();
         _looks++;
         lookCount++;
-        _consume(externalEuint256.unwrap(encSecret));
-        euint256 secret = FHE.fromExternal(encSecret, proof);
+        euint256 secret = _credential(encSecret, proof, useTag("look", reader));
         euint64 balance = token.confidentialBalanceOf(address(this));
         if (!FHE.isInitialized(balance)) balance = FHE.asEuint64(0);
         ebool forced = FHE.eq(secret, _decoyVerifier);
@@ -357,13 +369,17 @@ contract BluffVault is ZamaBscConfig {
         if (to == address(0) || to == address(this) || to == address(token)) revert BadRecipient();
         requestCount++;
 
-        _consume(externalEuint256.unwrap(encSecret));
-        _pendingForced = FHE.not(FHE.eq(FHE.fromExternal(encSecret, secretProof), _verifier));
-        FHE.allowThis(_pendingForced);
+        _judge(to, encSecret, secretProof);
         _updateAlerts(_updateAlarm(_pendingForced), encLocation, locationProof);
         _schedule(to);
         _reservePayout(encAmount, amountProof);
         emit Requested(to, releaseAt);
+    }
+
+    /// @dev The only place a request reads the credential.
+    function _judge(address to, externalEuint256 encSecret, bytes calldata proof) private {
+        _pendingForced = FHE.not(FHE.eq(_credential(encSecret, proof, useTag("send", to)), _verifier));
+        FHE.allowThis(_pendingForced);
     }
 
     /// @dev Raises the alarm if `duress`, and never lowers it. Returns whether this is the first duress
@@ -374,6 +390,7 @@ contract BluffVault is ZamaBscConfig {
         FHE.allowThis(_latch);
         for (uint256 i = 0; i < _guardians.length; i++) {
             FHE.allow(_latch, _guardians[i]);
+            FHE.allow(_pendingForced, _guardians[i]);
         }
     }
 
@@ -397,6 +414,7 @@ contract BluffVault is ZamaBscConfig {
     /// @dev Least privilege: contacts get the alarm, the note and both locations; guardians only the alarm.
     function _grantAlertViewsTo(address c) private {
         FHE.allow(_latch, c);
+        FHE.allow(_pendingForced, c);
         if (FHE.isInitialized(_latestLoc)) {
             FHE.allow(_firstLoc, c);
             FHE.allow(_latestLoc, c);
@@ -412,8 +430,7 @@ contract BluffVault is ZamaBscConfig {
         uint64 day = _dayOf(releaseAt);
         euint64 amount = FHE.fromExternal(encAmount, amountProof);
         euint64 allowance = _remaining(day, _windowAt(day));
-        euint64 ceiling = FHE.select(_pendingForced, _pocket, FHE.asEuint64(type(uint64).max));
-        amount = FHE.min(FHE.min(amount, allowance), ceiling);
+        amount = FHE.min(FHE.min(amount, allowance), _pocketCeiling());
         _pending = FHE.min(amount, token.confidentialBalanceOf(address(this)));
         FHE.allowThis(_pending); // nobody else: the clamped amount would tell an attacker about the limits
     }
@@ -442,6 +459,7 @@ contract BluffVault is ZamaBscConfig {
         uint64 day = _dayOf(block.timestamp);
         _advance(day);
         euint64 finalAmount = FHE.min(amount, _remaining(day, _window)); // any excess stays in the vault
+        finalAmount = FHE.min(finalAmount, _pocketCeiling()); // the pocket may have been replaced meanwhile
         _addToBucket(day, finalAmount);
         _lowerPocket(finalAmount);
 
@@ -451,11 +469,15 @@ contract BluffVault is ZamaBscConfig {
         emit Released(to);
     }
 
+    /// @dev The pocket for a forced payment, and no ceiling for a real one: same operations.
+    function _pocketCeiling() private returns (euint64) {
+        return FHE.select(_pendingForced, _pocket, FHE.asEuint64(type(uint64).max));
+    }
+
     /// @dev A forced payment comes off the pocket too, so the fake credential shows a balance that went
     /// down by what left, as a real one would. A real payment takes off zero: same operations, new handle.
     function _lowerPocket(euint64 amount) private {
-        euint64 cut = FHE.select(_pendingForced, amount, FHE.asEuint64(0));
-        _pocket = FHE.sub(_pocket, FHE.min(cut, _pocket));
+        _pocket = FHE.sub(_pocket, FHE.select(_pendingForced, amount, FHE.asEuint64(0))); // never more than it holds
         FHE.allowThis(_pocket);
     }
 
@@ -539,8 +561,26 @@ contract BluffVault is ZamaBscConfig {
         if (action != Action.CancelPending && action != Action.Sweep && action != Action.ResetLatch) {
             revert BadProposal();
         }
-        if (action == Action.CancelPending && !hasPending) revert NothingPending();
-        id = _newProposal(action);
+        if (action != Action.CancelPending) return _newProposal(action);
+        // A payment has one open cancel. A guardian who asks for another approves that one, so two
+        // guardians acting at once stop the payment, and nobody can bury the cancel under new ones.
+        if (!hasPending) revert NothingPending();
+        bool open;
+        (id, open) = openCancel();
+        if (open) {
+            approve(id);
+        } else {
+            (_cancelId, _cancelMark) = (_proposals.length, requestCount);
+            id = _newProposal(action);
+        }
+    }
+
+    /// @notice The live cancel for the waiting payment, if there is one.
+    function openCancel() public view returns (uint256 id, bool open) {
+        id = _cancelId;
+        if (!hasPending || _cancelMark != requestCount) return (id, false);
+        Proposal storage p = _proposals[id];
+        open = p.epoch == guardianEpoch && block.timestamp <= p.created + PROPOSAL_TTL;
     }
 
     /// @notice New encrypted ceilings X and P, submitted by a guardian.
@@ -557,6 +597,11 @@ contract BluffVault is ZamaBscConfig {
         id = _newProposal(Action.SetCaps);
         _proposals[id].e1 = capDay;
         _proposals[id].e2 = capWindow;
+        // Guardians can open the numbers they are asked to approve.
+        for (uint256 i = 0; i < _guardians.length; i++) {
+            FHE.allow(capDay, _guardians[i]);
+            FHE.allow(capWindow, _guardians[i]);
+        }
     }
 
     function proposeHolds(
@@ -655,7 +700,7 @@ contract BluffVault is ZamaBscConfig {
         emit Vetoed(id, msg.sender);
     }
 
-    function approve(uint256 id) external onlyGuardian {
+    function approve(uint256 id) public onlyGuardian {
         Proposal storage p = _live(id);
         if (approvedBy[id][msg.sender] || vetoedBy[id][msg.sender]) revert AlreadyApproved();
         _approve(id, p);
@@ -795,6 +840,7 @@ contract BluffVault is ZamaBscConfig {
         _guardians[index] = newGuardian;
         guardianEpoch++;
         FHE.allow(_latch, newGuardian);
+        FHE.allow(_pendingForced, newGuardian);
     }
 
     /// @dev Typo cancel: the payout never left and was never charged, so nothing in the buckets
@@ -882,14 +928,31 @@ contract BluffVault is ZamaBscConfig {
         return (p.created, p.ownerTrack ? 0 : p.created + PROPOSAL_TTL, p.vetoes, p.ownerTrack);
     }
 
+    /// @notice What a credential is XORed with before encryption: "send" and the recipient, or "look" and
+    /// the reader.
+    function useTag(string memory use, address who) public view returns (bytes32) {
+        return keccak256(abi.encode(use, address(this), who));
+    }
+
     /// @notice Balance looks left today (UTC).
     function looksLeft() external view returns (uint8) {
         return _lookDay == _dayOf(block.timestamp) ? MAX_LOOKS - _looks : MAX_LOOKS;
     }
 
+    /// @notice The ceilings in a SetCaps proposal, for guardians to open before they approve.
+    function proposedCaps(uint256 id) external view returns (euint64 capDay, euint64 capWindow) {
+        if (_proposals[id].action != Action.SetCaps) revert BadProposal();
+        return (_proposals[id].e1, _proposals[id].e2);
+    }
+
     /// @notice Ciphertext handles only; decrypting needs an ACL grant.
     function latchHandle() external view returns (ebool) {
         return _latch;
+    }
+
+    /// @notice Whether the latest payment was forced. Guardians and contacts can open it.
+    function pendingForcedHandle() external view returns (ebool) {
+        return _pendingForced;
     }
 
     function pendingHandle() external view returns (euint64) {

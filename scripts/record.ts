@@ -5,7 +5,7 @@ import { network } from 'hardhat';
 import { formatEther, keccak256, parseAbi, toHex, zeroAddress } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
-import { deriveSecret, packLocation, packNote, pinPairProblem } from '../lib/credential.js';
+import { bindSecret, deriveSecret, packLocation, packNote, pinPairProblem } from '../lib/credential.js';
 import { type ProofRecord, tally } from '../lib/footprint.js';
 import { countNeighbours, type Kind, runRecorder } from '../lib/recorder.js';
 import { createTestnetFhevm, userDecrypt, withRetry } from '../lib/testnet.js';
@@ -186,7 +186,10 @@ const run = runRecorder(record, target, {
     const vault = await vaultAt(address);
     const enc = await encrypt(address, [
       { type: 'euint64', value: BigInt(randomInt(1, 101)) * UNIT }, // a different amount every time
-      { type: 'euint256', value: await deriveSecret(pins[kind], chainId, address) },
+      {
+        type: 'euint256',
+        value: bindSecret(await deriveSecret(pins[kind], chainId, address), address, 'send', NOBODY),
+      },
       { type: 'euint64', value: PLACE },
     ]);
     const [a, s, l] = enc.encryptedValues;

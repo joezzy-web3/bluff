@@ -301,7 +301,8 @@ export function CreateVault({
     return undefined;
   })();
 
-  const pocketOk = /^\d{1,9}(\.\d{1,2})?$/u.test(pocket) && Number(pocket) > 0;
+  // The vault answers a mistyped PIN with a random amount under 268.43, so the pocket stays in that range.
+  const pocketOk = /^\d{1,3}(\.\d{1,2})?$/u.test(pocket) && Number(pocket) > 0 && Number(pocket) <= 250;
 
   const noteBytes = new TextEncoder().encode(note).length;
   const noteOk = note.trim().length > 0 && noteBytes <= 128 && name.length > 0;
@@ -534,7 +535,7 @@ export function CreateVault({
               value={pocket}
               onChange={setPocket}
               inputMode="decimal"
-              error={pocketOk ? undefined : "Use an amount like 84.20"}
+              error={pocketOk ? undefined : "Up to 250, like 84.20"}
             />
           </div>
         )}
@@ -594,7 +595,7 @@ export function CreateVault({
             "demo",
             <Sparkles className="size-[22px] text-gold" />,
             "Demo helpers",
-            "Ready in one tap. Test keys stay on this phone.",
+            "For trying it out. Anyone with this phone can see the alarm.",
           )}
           {option("own", <Users className="size-[22px] text-teal" />, "My own people", "3 guardians, 1 alert contact, 1 recovery.")}
           {who === "own" && (

@@ -15,14 +15,20 @@ export type VaultView = {
   releaseAt?: number;
 };
 
-type Reading = { raised: boolean; alert?: Omit<Alert, "vault" | "pending"> };
+const CHANGE =
+  "⚠️ Bluff: someone asked to replace a guardian of a wallet you watch. If it wasn't your friend, their key may be " +
+  "stolen. Bluff AI has objected; a guardian should object too, on the Guardian page. That cancels it.\n" +
+  "https://bluffvault.vercel.app/guardian?vault=";
+
+/** `forced`: the latest payment used a wrong PIN. The alarm stays on after an incident; this doesn't. */
+type Reading = { raised: boolean; forced: boolean; alert?: Omit<Alert, "vault" | "pending"> };
 
 export type Deps = {
   view: () => Promise<VaultView>;
   decrypt: () => Promise<Reading>;
   /** What this handle said when it was decrypted before, if it was. */
-  known: (latch: string) => Promise<boolean | undefined>;
-  remember: (latch: string, raised: boolean) => Promise<unknown>;
+  known: (latch: string) => Promise<{ raised: boolean; forced: boolean } | undefined>;
+  remember: (latch: string, raised: boolean, forced: boolean) => Promise<unknown>;
   /** When this alarm was first seen. It lasts until a check finds the alarm off. */
   incident: () => Promise<number>;
   endIncident: () => Promise<unknown>;
@@ -34,6 +40,9 @@ export type Deps = {
   /** True for one check at a time, and never again once this person has been told. */
   claim: (event: string, chatId: string) => Promise<boolean>;
   settle: (event: string, chatId: string, sent: boolean) => Promise<void>;
+  /** Guardian replacements the owner's key asked for since the last check, and marking them as seen. */
+  changes: () => Promise<{ ids: bigint[]; done: () => Promise<unknown> }>;
+  veto: (id: bigint) => Promise<void>;
   firstSeen: (releaseAt: number) => Promise<number | undefined>;
   chats: () => Promise<string[]>;
   write: (alert: Alert) => Promise<string>;
@@ -46,25 +55,53 @@ export type Outcome = {
   state: "not-watched" | "idle" | "clear" | "alarm";
   alerted?: number; // family chats reached this time
   stop?: "confirmed" | "started" | "waiting";
+  vetoed?: number;
 };
 
 export async function checkVault(vault: `0x${string}`, d: Deps): Promise<Outcome> {
   const view = await d.view();
   if (!view.aiIsContact) return { state: "not-watched" };
   await d.watch(); // first, so a check that fails below is tried again
+  try {
+    const out = await checkAlarm(vault, view, d);
+    const vetoed = await checkChanges(vault, view, d);
+    return vetoed > 0 ? { ...out, vetoed } : out;
+  } catch (e) {
+    await checkChanges(vault, view, d).catch(() => 0); // Zama being slow must not hide a takeover
+    throw e;
+  }
+}
+
+/**
+ * With a stolen key a thief can ask to replace a guardian, and wait. Bluff AI objects once, which restarts
+ * the wait, and tells the family; one more guardian's objection kills it. An owner who really lost their
+ * guardians still gets there, a little later.
+ */
+async function checkChanges(vault: `0x${string}`, view: VaultView, d: Deps): Promise<number> {
+  if (!view.aiIsGuardian) return 0;
+  const { ids, done } = await d.changes();
+  for (const id of ids) {
+    await d.veto(id);
+    await Promise.all((await d.chats()).map((c) => d.send(c, CHANGE + vault)));
+  }
+  await done();
+  return ids.length;
+}
+
+async function checkAlarm(vault: `0x${string}`, view: VaultView, d: Deps): Promise<Outcome> {
   if (view.untouched) return { state: "idle" };
 
-  let raised = await d.known(view.latch);
+  let said = await d.known(view.latch);
   let reading: Reading | undefined;
-  if (raised === undefined) {
-    reading = await d.decrypt();
-    raised = reading.raised;
-    await d.remember(view.latch, raised);
-    if (!raised) await d.endIncident();
+  if (said === undefined) {
+    said = reading = await d.decrypt();
+    await d.remember(view.latch, said.raised, said.forced);
+    if (!said.raised) await d.endIncident();
   }
-  if (!raised) return { state: "clear" };
+  if (!said.raised) return { state: "clear" };
   const out: Outcome = { state: "alarm" };
-  const { releaseAt } = view;
+  // Only a forced payment counts: after an incident the owner's real ones must go through.
+  const releaseAt = said.forced ? view.releaseAt : undefined;
 
   // 1. Tell each person once when the alarm goes off, and once more if a payment then waits. A
   //    message that didn't arrive is tried again at the next check, and someone who joins later is

@@ -1,6 +1,6 @@
 import { network } from 'hardhat';
 
-import { deriveSecret, packLocation } from '../lib/credential.js';
+import { bindSecret, deriveSecret, packLocation } from '../lib/credential.js';
 import { ask } from '../lib/prompt.js';
 import { createTestnetFhevm, deployedVault, FEES, withRetry } from '../lib/testnet.js';
 
@@ -32,7 +32,7 @@ const enc = await withRetry('encryption', () =>
   fhevm.encryptValues({
     values: [
       { type: 'euint64', value: amount },
-      { type: 'euint256', value: secret },
+      { type: 'euint256', value: bindSecret(secret, vault.address, 'send', to) },
       { type: 'euint64', value: location },
     ],
     contractAddress: vault.address,

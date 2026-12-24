@@ -1,5 +1,7 @@
 import "server-only";
 
+import { createHash, timingSafeEqual } from "node:crypto";
+
 // Bluff AI's settings, all from the server's environment (Vercel project settings). Nothing here
 // ever reaches the browser. Missing optional pieces fall back gracefully; missing keys disable it.
 export const bluffAi = {
@@ -26,4 +28,13 @@ export const bluffAi = {
   autoStopAt: Number(process.env.BLUFF_AI_AUTOSTOP_AT ?? "0.75"),
 };
 
-export const bluffAiReady = () => Boolean(bluffAi.guardianKey && bluffAi.contactKey);
+/** On the live site the shared store is required: without it, two servers could act on one alarm at once. */
+export const bluffAiReady = () =>
+  Boolean(bluffAi.guardianKey && bluffAi.contactKey && (process.env.VERCEL !== "1" || (bluffAi.storeUrl && bluffAi.storeToken)));
+
+/** Compares a secret without leaking, through timing, how much of a guess was right. */
+export function sameSecret(given: string | null, secret: string | undefined): boolean {
+  if (!given || !secret) return false;
+  const digest = (t: string) => createHash("sha256").update(t).digest();
+  return timingSafeEqual(digest(given), digest(secret));
+}

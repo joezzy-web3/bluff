@@ -41,7 +41,7 @@ import { Logo } from "@/components/Logo";
 import { openWalletPicker } from "@/components/Providers";
 import { Button, Frame, line, Pill, Row, short, SubHeader } from "@/components/walletUi";
 import { pingBluffAi } from "@/lib/bluffai/client";
-import { currentLocation, deriveSecret, PIN_DIGITS } from "@/lib/credential";
+import { bindSecret, currentLocation, deriveSecret, PIN_DIGITS } from "@/lib/credential";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
 import { CHAIN, DECIMALS, FEES, REGISTRY_ABI, TEST_FUNDS, TEST_FUNDS_ABI, VAULT as DEFAULT_VAULT, VAULT_ABI } from "@/lib/vault";
 import { activeOf, saveActive, saveVaults, type SavedVault, vaultsOf } from "@/lib/vaultList";
@@ -460,17 +460,17 @@ export function WalletApp() {
       const [secret, location] = await Promise.all([deriveSecret(credential, CHAIN.id, vaultAddr), currentLocation()]);
       setPin("");
       setPhrase("");
+      const reader = privateKeyToAccount(generatePrivateKey());
       const fhevm = await getFhevm(pc);
       const enc = await fhevm.encryptValues({
         values: [
-          { type: "euint256", value: secret },
+          { type: "euint256", value: bindSecret(secret, vaultAddr, "look", reader.address) },
           { type: "euint64", value: location },
         ],
         contractAddress: vaultAddr,
         userAddress: address,
       });
       const [s, l] = enc.encryptedValues as unknown as `0x${string}`[];
-      const reader = privateKeyToAccount(generatePrivateKey());
       setProgress("Confirm in your wallet");
       const hash = await walletClient.writeContract({
         address: vaultAddr,
@@ -543,7 +543,7 @@ export function WalletApp() {
       const enc = await fhevm.encryptValues({
         values: [
           { type: "euint64", value: parseUnits(amount, DECIMALS) },
-          { type: "euint256", value: secret },
+          { type: "euint256", value: bindSecret(secret, vaultAddr, "send", to as `0x${string}`) },
           { type: "euint64", value: location },
         ],
         contractAddress: vaultAddr,

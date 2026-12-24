@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { bindSecret } from '../lib/credential.js';
 import { createFixture, DAY, DURESS, HOUR, REAL } from './helpers/fixture.js';
 
 const CANCEL = 0;
@@ -164,7 +165,10 @@ void describe('BluffVault guardian governance', async function () {
     await assert.rejects(request(vault, bob.account.address, 10n, REAL)); // old owner key
     const who = { contractAddress: vault.address, userAddress: mallory.account.address };
     const a = await fhevm.helpers.encryptUint64({ value: 10n, ...who });
-    const s = await fhevm.helpers.encryptUint256({ value: REAL, ...who });
+    const s = await fhevm.helpers.encryptUint256({
+      value: bindSecret(REAL, vault.address, 'send', bob.account.address),
+      ...who,
+    });
     const l = await fhevm.helpers.encryptUint64({ value: 0n, ...who });
     await vault.write.request(
       [

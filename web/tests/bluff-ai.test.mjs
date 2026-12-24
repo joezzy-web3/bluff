@@ -10,15 +10,17 @@ const VIEW = { aiIsGuardian: true, aiIsContact: true, untouched: false, latch: "
 
 /** A world where the alarm is on, a transfer is pending for 24 h, and two family chats are listed. */
 function world(over = {}) {
-  const calls = { sent: [], approved: [], proposed: 0, watched: 0, claimed: new Set(), known: new Map(), incident: undefined };
+  const calls = { sent: [], approved: [], proposed: 0, watched: 0, claimed: new Set(), known: new Map(), vetoed: [], incident: undefined };
   const start = 1_800_000_000_000;
   const deps = {
     view: async () => ({ ...VIEW, releaseAt: start / 1000 + 24 * 3600 }),
     known: async (h) => calls.known.get(h),
-    remember: async (h, r) => void calls.known.set(h, r),
+    remember: async (h, raised, forced) => void calls.known.set(h, { raised, forced }),
+    changes: async () => ({ ids: [], done: async () => undefined }),
+    veto: async (id) => void calls.vetoed.push(id),
     incident: async () => (calls.incident ??= start),
     endIncident: async () => void (calls.incident = undefined),
-    decrypt: async () => ({ raised: true, alert: { note: "Call the police.", latest: { lat: 6.43, lon: 3.42 } } }),
+    decrypt: async () => ({ raised: true, forced: true, alert: { note: "Call the police.", latest: { lat: 6.43, lon: 3.42 } } }),
     stopState: async () => ({ openId: undefined, aiApproved: false }),
     approve: async (id) => void calls.approved.push(id),
     proposeStop: async () => void calls.proposed++,
@@ -50,7 +52,7 @@ void describe("Bluff AI", () => {
   });
 
   void it("stays silent when the real PIN was used", async () => {
-    const { deps, calls } = world({ decrypt: async () => ({ raised: false }) });
+    const { deps, calls } = world({ decrypt: async () => ({ raised: false, forced: false }) });
     assert.equal((await checkVault(VAULT, deps)).state, "clear");
     assert.equal(calls.sent.length, 0);
     assert.equal(calls.proposed, 0);
@@ -161,7 +163,7 @@ void describe("Bluff AI", () => {
     let [raised, times, t] = [true, 0, 1];
     const { deps, calls } = world({
       view: async () => view,
-      decrypt: async () => (times++, { raised, alert: {} }),
+      decrypt: async () => (times++, { raised, forced: raised, alert: {} }),
       incident: async () => (calls.incident ??= t++),
     });
     for (let i = 0; i < 3; i++) await checkVault(VAULT, deps);
@@ -170,5 +172,34 @@ void describe("Bluff AI", () => {
     assert.equal((await checkVault(VAULT, deps)).state, "clear");
     [view, raised] = [{ ...view, latch: "0xc" }, true];
     assert.equal((await checkVault(VAULT, deps)).alerted, 2);
+  });
+
+  void it("after an incident, leaves the owner's real payments alone", async () => {
+    const { deps, calls } = world({
+      decrypt: async () => ({ raised: true, forced: false, alert: {} }),
+      stopState: async () => ({ openId: 7n, aiApproved: false }), // one guardian tries to block it
+      now: () => 1_800_000_000_000 + 23 * HOUR,
+    });
+    const out = await checkVault(VAULT, deps);
+    assert.equal(out.stop, undefined);
+    assert.equal(calls.approved.length + calls.proposed, 0);
+    assert.equal(calls.claimed.has("1800086400:111"), false); // told about the alarm, not about this payment
+  });
+
+  void it("objects to a guardian change made with the owner's key alone, and tells the family once", async () => {
+    let ids = [3n];
+    for (const over of [{}, { view: async () => ({ ...VIEW, untouched: true }) }]) {
+      ids = [3n];
+      const { deps, calls } = world({
+        decrypt: () => Promise.reject(new Error("Zama is slow")),
+        changes: async () => ({ ids, done: async () => void (ids = []) }),
+        ...over,
+      });
+      await checkVault(VAULT, deps).catch(() => undefined);
+      await checkVault(VAULT, deps).catch(() => undefined);
+      assert.deepEqual(calls.vetoed, [3n]);
+      assert.equal(calls.sent.length, 2);
+      assert.match(calls.sent[0][1], /replace a guardian/u);
+    }
   });
 });

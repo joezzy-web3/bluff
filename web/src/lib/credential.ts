@@ -1,4 +1,5 @@
 import { argon2id } from "hash-wasm";
+import { encodeAbiParameters, keccak256 } from "viem";
 
 // The browser twin of lib/credential.ts in the repo root. The two must derive the same secret,
 // or a PIN set up from the scripts would not match one typed here.
@@ -32,6 +33,13 @@ export async function deriveSecret(phrase: string, chainId: number, vault: `0x${
     outputType: "hex",
   });
   return BigInt(`0x${hex}`);
+}
+
+/** Ties a secret to one use, so a copy taken from a waiting transaction is worthless anywhere else:
+ * a "send" to one recipient, or a "look" by one reader. The vault undoes it with the same tag. */
+export function bindSecret(secret: bigint, vault: `0x${string}`, use: "send" | "look", who: `0x${string}`): bigint {
+  const parts = [{ type: "string" }, { type: "address" }, { type: "address" }] as const;
+  return secret ^ BigInt(keccak256(encodeAbiParameters(parts, [use, vault, who])));
 }
 
 /** (lat + 90) * 1e5 << 32 | (lon + 180) * 1e5, the vault's euint64 location format. */

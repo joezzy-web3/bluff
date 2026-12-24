@@ -1,6 +1,8 @@
 import { network } from 'hardhat';
 import { keccak256, toHex, zeroAddress } from 'viem';
 
+import { bindSecret } from '../../lib/credential.js';
+
 export const REAL = 111111111111111111111111111111n;
 export const DURESS = 222222222222222222222222222222n;
 export const POCKET = 137_420_000n;
@@ -126,7 +128,7 @@ export async function createFixture() {
   async function request(vault: Vault, to: `0x${string}`, amount: bigint, secret: bigint, location = LAGOS) {
     const who = { contractAddress: vault.address, userAddress: owner.account.address };
     const a = await fhevm.helpers.encryptUint64({ value: amount, ...who });
-    const s = await fhevm.helpers.encryptUint256({ value: secret, ...who });
+    const s = await fhevm.helpers.encryptUint256({ value: bindSecret(secret, vault.address, 'send', to), ...who });
     const l = await fhevm.helpers.encryptUint64({ value: location, ...who });
     const hash = await vault.write.request([
       to,

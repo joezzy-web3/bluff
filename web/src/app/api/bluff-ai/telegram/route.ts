@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { bluffAi } from "@/lib/bluffai/config";
+import { bluffAi, sameSecret } from "@/lib/bluffai/config";
 import { store } from "@/lib/bluffai/store";
 import { sendTelegram } from "@/lib/bluffai/telegram";
 
@@ -9,7 +9,7 @@ type Update = { message?: { chat?: { id?: number }; text?: string } };
 // Telegram calls this when someone taps Start on the bot. With a valid invite code, their chat
 // joins that vault's family list. Telegram signs each call with our secret token.
 export async function POST(req: Request) {
-  if (!bluffAi.webhookSecret || req.headers.get("x-telegram-bot-api-secret-token") !== bluffAi.webhookSecret) {
+  if (!sameSecret(req.headers.get("x-telegram-bot-api-secret-token"), bluffAi.webhookSecret)) {
     return NextResponse.json({ ok: false }, { status: 401 });
   }
   const update = (await req.json().catch(() => ({}))) as Update;

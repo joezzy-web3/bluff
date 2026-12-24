@@ -11,14 +11,19 @@ export type StopState = {
 };
 
 /**
- * Finds the cancel proposal that belongs to the pending transfer. A proposal made for an earlier
- * transfer is stale; we check by simulating an approval from a guardian who hasn't approved yet.
+ * Finds the cancel proposal that belongs to the pending transfer. The vault names it; for older vaults
+ * we search, and check that it isn't stale by simulating an approval.
  * Shared by the guardian page and Bluff AI.
  */
 export async function readStopState(pc: PublicClient, vault: `0x${string}`): Promise<StopState> {
   const read = <T>(functionName: string, args: readonly unknown[] = []) =>
     pc.readContract({ address: vault, abi: VAULT_ABI, functionName, args } as never) as Promise<T>;
   const guardians = await read<`0x${string}`[]>("guardians");
+  const approvers = (id: bigint) => Promise.all(guardians.map((g) => read<boolean>("approvedBy", [id, g])));
+  const live = await read<readonly [bigint, boolean]>("openCancel").catch(() => undefined);
+  if (live) return live[1] ? { guardians, open: { id: live[0], approved: await approvers(live[0]) } } : { guardians };
+
+  // Vaults from before v0.7 don't say which cancel is open.
   const count = await read<bigint>("proposalCount");
   const now = BigInt(Math.floor(Date.now() / 1000));
   for (let id = count - 1n; id >= 0n && id >= count - 6n; id--) {
@@ -26,7 +31,7 @@ export async function readStopState(pc: PublicClient, vault: `0x${string}`): Pro
     if (action !== CANCEL || executed || approvals === 0) continue;
     const [, expiresAt] = await read<[bigint, bigint, number, boolean]>("proposalTimes", [id]);
     if (expiresAt <= now) continue;
-    const approved = await Promise.all(guardians.map((g) => read<boolean>("approvedBy", [id, g])));
+    const approved = await approvers(id);
     const tester = guardians.find((_, i) => !approved[i]);
     if (!tester) continue;
     try {
@@ -45,4 +50,27 @@ export async function untouched(pc: PublicClient, vault: `0x${string}`): Promise
     pc.readContract({ address: vault, abi: VAULT_ABI, functionName });
   const [looks, requests] = await Promise.all([read("lookCount").catch(() => undefined), read("requestCount")]);
   return looks === 0n && requests === 1n; // requestCount starts at 1; older vaults have no lookCount
+}
+
+const REPLACE_GUARDIAN = 8;
+export type GuardianChange = { id: bigint; newGuardian: `0x${string}`; vetoes: number };
+
+/**
+ * Guardian replacements the owner's key asked for on its own, in proposals `from` up to `to`. If the key
+ * was stolen this is how a thief would take over, and two vetoes kill it.
+ */
+export async function ownerChanges(pc: PublicClient, vault: `0x${string}`, from: bigint, to: bigint): Promise<GuardianChange[]> {
+  const read = <T>(functionName: string, args: readonly unknown[]) =>
+    pc.readContract({ address: vault, abi: VAULT_ABI, functionName, args } as never) as Promise<T>;
+  const ids = Array.from({ length: Number(to - from) }, (_, i) => from + BigInt(i));
+  const found = await Promise.all(
+    ids.map(async (id) => {
+      const [[action, , , , executed, newGuardian], [, , vetoes, ownerTrack]] = await Promise.all([
+        read<[number, bigint, bigint, number, boolean, `0x${string}`]>("proposalInfo", [id]),
+        read<[bigint, bigint, number, boolean]>("proposalTimes", [id]),
+      ]);
+      return ownerTrack && action === REPLACE_GUARDIAN && !executed && vetoes < 2 ? { id, newGuardian, vetoes } : undefined;
+    }),
+  );
+  return found.filter((c) => c !== undefined);
 }
