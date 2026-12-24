@@ -143,13 +143,24 @@ void describe('Pocket balance', async function () {
     assert.equal(await shown(vault, DURESS), POCKET - 30_000_000n);
   });
 
-  void it('drops by what really left, and stops at zero', async function () {
+  void it('drops by what really left when the daily limit cuts the send', async function () {
     const { vault } = await deployFunded(5_000_000_000n, 60_000_000n, 1_000_000_000n);
     await payOut(vault, 100_000_000n, DURESS); // the daily limit lets 60 out
     assert.equal(await shown(vault, DURESS), POCKET - 60_000_000n);
-    const big = await deployFunded(5_000_000_000n, ...LIMITS);
-    await payOut(big.vault, 180_000_000n, DURESS); // more than the pocket held
-    assert.equal(await shown(big.vault, DURESS), 0n);
+  });
+
+  void it('a fake or wrong PIN never pays out more than the pocket; the real PIN is not held to it', async function () {
+    for (const secret of [DURESS, GUESS]) {
+      const { vault, token } = await deployFunded(5_000_000_000n, ...LIMITS);
+      await payOut(vault, 180_000_000n, secret);
+      assert.equal(await balanceOf(token, bob.account.address), POCKET);
+      assert.equal(await shown(vault, DURESS), 0n);
+      await payOut(vault, 10_000_000n, secret); // an empty pocket pays nothing more
+      assert.equal(await balanceOf(token, bob.account.address), POCKET);
+      assert.equal(await shown(vault, REAL), 5_000_000_000n - POCKET);
+      await payOut(vault, 180_000_000n, REAL);
+      assert.equal(await balanceOf(token, bob.account.address), POCKET + 180_000_000n);
+    }
   });
 
   void it('a send the guardians cancel leaves the pocket as it was', async function () {

@@ -342,7 +342,7 @@ contract BluffVault is ZamaBscConfig {
     }
 
     /// @dev The only place a request reads the credential. It feeds the latch, and later the pocket
-    /// (see release); it never touches the payout.
+    /// and the payout ceiling: a forced request can't pay out more than the pocket holds.
     /// Returns whether this request is the first duress since the last reset.
     function _updateAlarm(externalEuint256 encSecret, bytes calldata secretProof) private returns (ebool firstDuress) {
         _consume(externalEuint256.unwrap(encSecret));
@@ -384,14 +384,17 @@ contract BluffVault is ZamaBscConfig {
         }
     }
 
-    /// @dev The payout never reads the credential. The quote is priced against the release day's
+    /// @dev A forced request is also held to the pocket, so nobody receives more than the fake credential
+    /// shows. Everyone else gets a ceiling that never binds: same operations. The quote is priced against the release day's
     /// projected allowance, read-only: nothing is charged until money leaves (release), so a cancel
     /// has nothing to undo and the window never moves past today.
     function _reservePayout(externalEuint64 encAmount, bytes calldata amountProof) private {
         uint64 day = _dayOf(releaseAt);
         euint64 amount = FHE.fromExternal(encAmount, amountProof);
         euint64 allowance = _remaining(day, _windowAt(day));
-        _pending = FHE.min(FHE.min(amount, allowance), token.confidentialBalanceOf(address(this)));
+        euint64 ceiling = FHE.select(_pendingForced, _pocket, FHE.asEuint64(type(uint64).max));
+        amount = FHE.min(FHE.min(amount, allowance), ceiling);
+        _pending = FHE.min(amount, token.confidentialBalanceOf(address(this)));
         FHE.allowThis(_pending); // nobody else: the clamped amount would tell an attacker about the limits
     }
 
