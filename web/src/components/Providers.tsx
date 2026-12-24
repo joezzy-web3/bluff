@@ -3,6 +3,7 @@
 import { WagmiAdapter } from "@reown/appkit-adapter-wagmi";
 import { createAppKit } from "@reown/appkit/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { reconnect } from "@wagmi/core";
 import { useState } from "react";
 import { Toaster } from "sonner";
 import { http, WagmiProvider } from "wagmi";
@@ -66,7 +67,16 @@ const appKit =
 
 /** Opens the wallet picker sheet (browser wallets, phone wallets, WalletConnect QR). */
 export function openWalletPicker() {
-  void appKit?.open();
+  void (async () => {
+    // Only shown while the app has no wallet. If the picker still believes one is connected (a dropped
+    // network can leave it that way), pick that wallet back up, or clear it so the list opens.
+    if (appKit?.getIsConnectedState()) {
+      const found = await reconnect(adapter.wagmiConfig).catch(() => []);
+      if (found.length > 0) return;
+      await appKit.disconnect().catch(() => undefined);
+    }
+    await appKit?.open();
+  })();
 }
 
 export function Providers({ children }: { children: React.ReactNode }) {

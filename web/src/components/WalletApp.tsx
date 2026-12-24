@@ -431,7 +431,9 @@ export function WalletApp() {
   const credentialOk = usePhrase ? phrase.trim().split(/\s+/u).length >= 2 : pin.length === PIN_DIGITS;
   const errorText = (e: unknown, fallback: string) => {
     const msg = (e as Error).message.split("\n")[0] ?? fallback;
-    return /rejected|denied/iu.test(msg) ? "Cancelled in wallet" : msg.slice(0, 140);
+    if (/rejected|denied/iu.test(msg)) return "Cancelled in wallet";
+    if (/relayer|not ready|gateway/iu.test(msg)) return "Still syncing. Try again in a few minutes.";
+    return msg.slice(0, 140);
   };
 
   /** Decrypts the vault balance for the owner. Asks the vault for a fresh grant only when needed. */

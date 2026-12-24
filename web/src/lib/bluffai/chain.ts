@@ -67,7 +67,8 @@ export function liveDeps(vault: `0x${string}`): Deps {
         "alertHandles",
       );
       const extra = [...note, first, latest].some((h) => ZERO.test(h)) ? [] : [...note, first, latest];
-      const values = await userDecrypt(client, [latch, ...extra], vault, signer as never, { waitMs: 20_000 });
+      // Well inside the 60 s a check gets. If Zama isn't ready, this fails and the next check tries again.
+      const values = await userDecrypt(client, [latch, ...extra], vault, signer as never, { waitMs: 20_000, limitMs: 40_000 });
       if (values[0] !== true) return { raised: false };
       if (values.length !== 7) return { raised: true, alert: {} };
       return {

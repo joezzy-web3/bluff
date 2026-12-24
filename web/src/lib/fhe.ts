@@ -69,15 +69,17 @@ async function permitFor(fhevm: Decryptor, contractAddress: `0x${string}`, signe
 /**
  * Decrypts handles the signer has an ACL grant for. The wallet signs a gas-free permit once per
  * session; the relayer re-encrypts each value to a key that only lives in this browser tab.
- * A fresh grant takes a little while to reach Zama's gateway, so this retries patiently.
+ * A fresh grant takes a little while to reach Zama's gateway, so this retries patiently: no new try
+ * after waitMs, and nothing runs past limitMs (one SDK request can otherwise wait an hour).
  */
 export async function userDecrypt(
   fhevm: Decryptor,
   handles: `0x${string}`[],
   contractAddress: `0x${string}`,
   signer: Signer,
-  { waitMs = 15_000 }: { waitMs?: number } = {},
+  { waitMs = 15_000, limitMs = 180_000 }: { waitMs?: number; limitMs?: number } = {},
 ) {
+  const started = Date.now();
   const { transportKeyPair, signedPermit } = await permitFor(fhevm, contractAddress, signer);
   const deadline = Date.now() + waitMs;
   for (let attempt = 1; ; attempt++) {
@@ -87,6 +89,7 @@ export async function userDecrypt(
         contractAddress,
         transportKeyPair: transportKeyPair as never,
         signedPermit: signedPermit as never,
+        options: { timeout: Math.max(1000, started + limitMs - Date.now()) },
       });
       return values.map((v) => v.value as unknown);
     } catch (e) {
