@@ -2,12 +2,12 @@ import { bscTestnet as fheBscTestnet, sepolia } from "@fhevm/sdk/chains";
 import { createFhevmClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig } from "@fhevm/sdk/viem";
 import { createPublicClient, http, keccak256, type PublicClient, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { sepolia as sepoliaChain } from "viem/chains";
 
 import record from "@/data/record.json";
 import { unpackNote } from "@/lib/credential";
 import { userDecrypt } from "@/lib/fhe";
 import { differences, footprint, type Footprint, type ProofRecord } from "@/lib/footprint";
+import { sepoliaClient } from "@/lib/sepolia";
 import { CHAIN, VAULT_ABI } from "@/lib/vault";
 
 /** Written by `npm run record`. The Verify page and its links appear once it holds a pair. */
@@ -20,7 +20,6 @@ export const MISMATCHES = RECORD.pairs.filter((p) => differences(p.real.footprin
 const viewer = privateKeyToAccount(keccak256(toHex("bluff public demo viewer")));
 
 const RPC = process.env.NEXT_PUBLIC_BSC_RPC_URL ?? "https://data-seed-prebsc-1-s1.bnbchain.org:8545";
-const SEPOLIA_RPC = process.env.NEXT_PUBLIC_SEPOLIA_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com";
 const chain = createPublicClient({ chain: CHAIN, transport: http(RPC, { retryCount: 2 }) }) as PublicClient;
 
 /** Reads one send from the chain, right now. */
@@ -34,7 +33,6 @@ let fhevm: ReturnType<typeof createFhevmClient> | undefined;
 async function decryptor() {
   if (!fhevm) {
     if (!hasFhevmRuntimeConfig()) setFhevmRuntimeConfig({ singleThread: true });
-    const sepoliaClient = createPublicClient({ chain: sepoliaChain, transport: http(SEPOLIA_RPC, { retryCount: 3 }) });
     fhevm = createFhevmClient({
       publicClient: chain,
       chain: fheBscTestnet,

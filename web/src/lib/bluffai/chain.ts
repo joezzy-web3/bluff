@@ -4,10 +4,10 @@ import { bscTestnet as fheBscTestnet, sepolia } from "@fhevm/sdk/chains";
 import { createFhevmClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig } from "@fhevm/sdk/viem";
 import { createPublicClient, createWalletClient, http, type PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { sepolia as sepoliaChain } from "viem/chains";
 
 import { unpackLocation, unpackNote } from "@/lib/credential";
 import { userDecrypt } from "@/lib/fhe";
+import { sepoliaClient } from "@/lib/sepolia";
 import { CANCEL, readStopState } from "@/lib/stop";
 import { CHAIN, FEES, VAULT_ABI } from "@/lib/vault";
 
@@ -18,7 +18,6 @@ import { store } from "./store";
 import { sendTelegram } from "./telegram";
 
 const RPC = process.env.NEXT_PUBLIC_BSC_RPC_URL ?? "https://data-seed-prebsc-1-s1.bnbchain.org:8545";
-const SEPOLIA_RPC = process.env.NEXT_PUBLIC_SEPOLIA_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com";
 const ZERO = /^0x0{64}$/u;
 
 export const publicClient = createPublicClient({ chain: CHAIN, transport: http(RPC, { retryCount: 3 }) }) as PublicClient;
@@ -28,7 +27,6 @@ let fhevm: ReturnType<typeof createFhevmClient> | undefined;
 async function getFhevm() {
   if (!fhevm) {
     if (!hasFhevmRuntimeConfig()) setFhevmRuntimeConfig({ singleThread: true });
-    const sepoliaClient = createPublicClient({ chain: sepoliaChain, transport: http(SEPOLIA_RPC, { retryCount: 3 }) });
     fhevm = createFhevmClient({
       publicClient,
       chain: fheBscTestnet,
