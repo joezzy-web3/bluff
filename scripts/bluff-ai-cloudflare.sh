@@ -16,7 +16,7 @@ vercel_env() { # name, value, extra flag
 }
 
 [ -f "$ENV_FILE" ] || stop "run npm run bluff-ai:setup first"
-[ -f web/.vercel/project.json ] || stop "run npx vercel link in the web folder first"
+(cd web && npx vercel env ls production >/dev/null 2>&1) || stop "run npx vercel link in the web folder first"
 
 echo "1/4 Cloudflare login"
 cf whoami 2>&1 | grep -qi "you are logged in" || cf login || stop "Cloudflare login did not finish"
@@ -38,11 +38,14 @@ done
 echo "  helper works: $URL"
 
 echo "3/4 Telegram bot"
+curl -s -m 15 -o /dev/null "$TELEGRAM" || stop "this network can't reach Telegram; try another, such as a phone hotspot"
 read -rsp "  Bot token from @BotFather (hidden): " TOKEN
 echo
 TOKEN=$(tr -d '"\r\n ' <<<"$TOKEN")
+[[ "$TOKEN" =~ ^[0-9]+:[A-Za-z0-9_-]{30,}$ ]] ||
+  stop "that is not a whole token (got ${#TOKEN} characters; it looks like 123456789:AA... and is about 46 long)"
 BOT=$(curl -s -m 15 "$TELEGRAM/bot$TOKEN/getMe" | sed -n 's/.*"username":"\([^"]*\)".*/\1/p')
-[ -n "$BOT" ] || stop "Telegram did not accept that token (or this network blocks Telegram)"
+[ -n "$BOT" ] || stop "Telegram does not know that token; copy it again from @BotFather (/mybots, API Token)"
 echo "  bot found: @$BOT"
 curl -s -m 15 "$TELEGRAM/bot$TOKEN/setWebhook" -d "url=$SITE/api/bluff-ai/telegram" \
   -d "secret_token=$(secret BLUFF_AI_WEBHOOK_SECRET)" | grep -q '"ok":true' || stop "webhook not set"

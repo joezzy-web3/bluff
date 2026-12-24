@@ -35,6 +35,9 @@ ignition/parameters/bscTestnet.json
 # downloaded FHE key cache
 .cache/
 
+# Vercel link
+.vercel
+
 # Cloudflare local state and secrets
 .wrangler/
 .dev.vars
