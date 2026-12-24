@@ -3,7 +3,7 @@ import net from 'node:net';
 
 import { bscTestnet, sepolia } from '@fhevm/sdk/chains';
 import { createFhevmClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig } from '@fhevm/sdk/viem';
-import { createPublicClient, http, type PublicClient } from 'viem';
+import { createPublicClient, fallback, http, type PublicClient } from 'viem';
 import { sepolia as sepoliaChain } from 'viem/chains';
 
 // Node gives each IPv6/IPv4 connection attempt 250 ms by default, which times out on slow or
@@ -30,7 +30,14 @@ export async function withRetry<T>(label: string, run: () => Promise<T>, attempt
 
 // BSC testnet shares Zama's testnet gateway; the FHE public key it uses is registered on Ethereum
 // Sepolia, so the SDK checks the key it downloads against Sepolia's KMSGeneration contract.
-const SEPOLIA_RPC = process.env.SEPOLIA_RPC_URL ?? 'https://ethereum-sepolia-rpc.publicnode.com';
+// Public servers, tried in order: some networks can't reach one of them.
+const SEPOLIA_RPCS = [
+  ...(process.env.SEPOLIA_RPC_URL === undefined ? [] : [process.env.SEPOLIA_RPC_URL]),
+  'https://ethereum-sepolia-rpc.publicnode.com',
+  'https://sepolia.drpc.org',
+  'https://1rpc.io/sepolia',
+  'https://gateway.tenderly.co/public/sepolia',
+];
 
 // The FHE public key and CRS are large downloads. The first good download is cached under
 // .cache/ (git-ignored) and reused; the SDK still verifies it against Sepolia on every run.
@@ -79,7 +86,10 @@ function saveKey(key: KeyBytes) {
 
 function buildClient(publicClient: PublicClient, fheEncryptionKey?: KeyBytes) {
   if (!hasFhevmRuntimeConfig()) setFhevmRuntimeConfig({ singleThread: true });
-  const sepoliaClient = createPublicClient({ chain: sepoliaChain, transport: http(SEPOLIA_RPC, { retryCount: 5 }) });
+  const sepoliaClient = createPublicClient({
+    chain: sepoliaChain,
+    transport: fallback(SEPOLIA_RPCS.map((url) => http(url, { retryCount: 1 }))),
+  });
   return createFhevmClient({
     publicClient,
     chain: bscTestnet,

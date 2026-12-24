@@ -8,7 +8,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { deriveSecret, packLocation, packNote, pinPairProblem } from '../lib/credential.js';
 import type { ProofRecord } from '../lib/footprint.js';
 import { type Kind, mismatches, runRecorder } from '../lib/recorder.js';
-import { createTestnetFhevm, FEES, userDecrypt, withRetry } from '../lib/testnet.js';
+import { createTestnetFhevm, userDecrypt, withRetry } from '../lib/testnet.js';
 
 // The running record behind the Verify page: `npm run record` adds pairs until there are
 // BLUFF_PAIRS (default 5) of them. Safe to stop and run again; it picks up where it was.
@@ -32,10 +32,14 @@ if (!Number.isInteger(target) || target < 1 || target > 500) throw new Error('BL
 const { viem } = await network.create('bscTestnet');
 const publicClient = await viem.getPublicClient();
 const [owner] = await viem.getWalletClients();
-const guardians = await (await network.create('bscTestnetGuardians')).viem.getWalletClients();
-const [g1, g2] = guardians;
+const { viem: guardianViem } = await network.create('bscTestnetGuardians');
+const [g1, g2] = await guardianViem.getWalletClients();
 const chainId = await publicClient.getChainId();
 const vaultAt = (address: `0x${string}`) => viem.getContractAt('BluffVault', address);
+// Each connection signs only for its own keys, so guardians act through theirs.
+const vaultAsGuardian = (address: `0x${string}`) => guardianViem.getContractAt('BluffVault', address);
+// Same tip floor as FEES, with a lower ceiling: accounts must hold gas x ceiling up front.
+const FEES = { maxPriorityFeePerGas: 110_000_000n, maxFeePerGas: 500_000_000n } as const; // 0.11 / 0.5 gwei
 const log = (text: string) => {
   console.log(`[${new Date().toISOString().slice(11, 19)}] ${text}`);
 };
@@ -77,8 +81,21 @@ const before = await balances();
 signers.forEach(([name, s], i) => {
   console.log(`${name}: ${s.account.address}  ${formatEther(before[i] ?? 0n)} tBNB`);
 });
-const empty = signers.filter((_, i) => (before[i] ?? 0n) === 0n).map(([name]) => name);
-if (empty.length > 0) throw new Error(`no tBNB for gas: ${empty.join(', ')}. Fund the address above and run again.`);
+// Rough gas each account needs for the pairs still to go (two sends, two proposals, two approvals each).
+const left = BigInt(Math.max(0, target - record.pairs.length));
+const gasNeeded = [
+  left * 3_200_000n + (record.vaults.fake === undefined ? 20_000_000n : 0n),
+  left * 600_000n,
+  left * 1_000_000n,
+];
+const short = signers.flatMap(([name, s], i) => {
+  const need = (gasNeeded[i] ?? 0n) * FEES.maxPriorityFeePerGas + 2_000_000n * FEES.maxFeePerGas;
+  return (before[i] ?? 0n) < need ? [`${name} ${s.account.address} needs about ${formatEther(need)} tBNB`] : [];
+});
+if (short.length > 0) {
+  console.log(`\nNot enough gas yet:\n  ${short.join('\n  ')}\nTop up, then run this again. Nothing was sent.`);
+  process.exit(1);
+}
 
 log('connecting to Zama...');
 const fhevm = await createTestnetFhevm(publicClient);
@@ -171,7 +188,7 @@ async function setUp(address: `0x${string}`) {
 }
 
 const started = record.pairs.length;
-await runRecorder(record, target, {
+const run = runRecorder(record, target, {
   save,
   log,
   async prepare(kind, existing, created) {
@@ -199,7 +216,7 @@ await runRecorder(record, target, {
       Promise.all([publicClient.getTransaction({ hash }), publicClient.getTransactionReceipt({ hash })]),
     ),
   async cancel(address) {
-    const vault = await vaultAt(address);
+    const vault = await vaultAsGuardian(address);
     // Reuse a proposal Guardian 1 already made for this same transfer, if a run stopped in between.
     const count = await vault.read.proposalCount();
     let approved = false;
@@ -228,6 +245,14 @@ await runRecorder(record, target, {
     return (await userDecrypt(fhevm, await vault.read.latchHandle(), address, viewer)) === true;
   },
 });
+try {
+  await run;
+} catch (e) {
+  const { shortMessage, details, message } = e as { shortMessage?: string; details?: string; message: string };
+  console.log(`\nSTOPPED: ${details ?? shortMessage ?? message.split('\n')[0] ?? 'unknown error'}`);
+  console.log(`${String(record.pairs.length)} pairs are saved. Run npm run record again to continue.`);
+  process.exit(1);
+}
 
 const after = await balances();
 const used = before.map((b, i) => b - (after[i] ?? 0n)).reduce((x, y) => x + y, 0n);
