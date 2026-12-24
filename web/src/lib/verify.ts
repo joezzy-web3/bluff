@@ -6,14 +6,14 @@ import { privateKeyToAccount } from "viem/accounts";
 import record from "@/data/record.json";
 import { unpackNote } from "@/lib/credential";
 import { userDecrypt } from "@/lib/fhe";
-import { differences, footprint, type Footprint, type ProofRecord } from "@/lib/footprint";
+import { footprint, type Footprint, type ProofRecord, tally } from "@/lib/footprint";
 import { sepoliaClient } from "@/lib/sepolia";
 import { CHAIN, VAULT_ABI } from "@/lib/vault";
 
 /** Written by `npm run record`. The Verify page and its links appear once it holds a pair. */
 export const RECORD = record as unknown as ProofRecord;
 export const PAIRS = RECORD.pairs.length;
-export const MISMATCHES = RECORD.pairs.filter((p) => differences(p.real.footprint, p.fake.footprint).length > 0).length;
+export const COUNT = tally(RECORD.pairs);
 
 // The alert contact of the two demo vaults. This key is public on purpose, so anyone can open the
 // alarm here. A contact can only read: it can't stop, approve or move anything.

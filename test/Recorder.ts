@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
-import { differences, type Footprint, type ProofRecord } from '../lib/footprint.js';
-import { mismatches, type RecorderDeps, runRecorder } from '../lib/recorder.js';
+import { differences, type Footprint, type ProofRecord, tally, verdict } from '../lib/footprint.js';
+import { countNeighbours, type RecorderDeps, runRecorder } from '../lib/recorder.js';
 import { createFixture, DURESS, REAL } from './helpers/fixture.js';
 
 // The recorder's own loop on a local chain: one vault per PIN, stopped by two guardians each time.
 void describe('Running record', async function () {
-  const { deployFunded, request, publicClient, guardian, guardian2, bob, latchAsGuardian, viem } =
+  const { deployFunded, request, publicClient, guardian, guardian2, bob, latchAsGuardian, owner, viem } =
     await createFixture();
   const empty = (): ProofRecord => ({ chainId: 31337, vaults: {}, pairs: [], unrecorded: 0 });
   const at = (address: `0x${string}`) => viem.getContractAt('BluffVault', address);
@@ -29,6 +29,7 @@ void describe('Running record', async function () {
       },
       observe: (hash) =>
         Promise.all([publicClient.getTransaction({ hash }), publicClient.getTransactionReceipt({ hash })]),
+      neighbours: (hash) => countNeighbours(publicClient, hash),
       async cancel(v) {
         const vault = await at(v);
         await vault.write.proposeAction([0], { account: guardian.account });
@@ -83,13 +84,54 @@ void describe('Running record', async function () {
     assert.equal(resumed.pairs.length, 1);
   });
 
+  const print: Footprint = { status: 'success', gas: 100, work: 60, bytes: 10, events: 2, shape: 'x y' };
+  const sent = (over: Partial<Footprint> = {}, neighbours?: number) => ({
+    hash: '0x' as const,
+    footprint: { ...print, ...over },
+    ...(neighbours === undefined ? {} : { neighbours }),
+  });
+
   void it('reports a pair that differs', function () {
-    const a: Footprint = { status: 'success', gas: 100, work: 60, bytes: 10, events: 2, shape: 'x y' };
-    assert.deepEqual(differences(a, { ...a, gas: 112 }), []); // random calldata only
-    assert.deepEqual(differences(a, { ...a, work: 61, shape: 'x z' }), ['work', 'shape']);
-    const send = (footprint: Footprint) => ({ hash: '0x' as const, footprint });
-    const pair = { first: 'real' as const, real: send(a), fake: send({ ...a, events: 3 }) };
-    assert.equal(mismatches({ ...empty(), pairs: [pair] }), 1);
+    assert.equal(verdict(sent(), sent({ gas: 112 })), 'same'); // random calldata only
+    assert.deepEqual(differences(print, { ...print, work: 61, shape: 'x z' }), ['work', 'shape']);
+    const pair = { first: 'real' as const, real: sent(), fake: sent({ events: 3 }) };
+    assert.deepEqual(tally([pair]), { same: 0, shared: 0, different: 1 });
+  });
+
+  void it('explains a gap only when it is exactly the meter step of the send with a neighbour', function () {
+    assert.equal(verdict(sent({ work: 56 }, 1), sent({}, 0)), 'shared');
+    assert.equal(verdict(sent({}, 0), sent({ work: 56 }, 2)), 'shared'); // either side
+    assert.equal(verdict(sent({ work: 56 }, 0), sent({}, 0)), 'different'); // no neighbour
+    assert.equal(verdict(sent({ work: 56 }, 0), sent({}, 1)), 'different'); // neighbour on the wrong side
+    assert.equal(verdict(sent({ work: 56 }, 1), sent({}, 1)), 'different'); // both had one
+    assert.equal(verdict(sent({ work: 55 }, 1), sent({}, 0)), 'different'); // wrong size
+    assert.equal(verdict(sent({ work: 56, events: 3 }, 1), sent({}, 0)), 'different'); // more than gas
+    assert.equal(verdict(sent({ work: 56 }), sent()), 'different'); // never counted
+  });
+
+  void it('counts the Zama transactions ahead of a send in its block, and fills in older records', async function () {
+    const testClient = await viem.getTestClient();
+    const token = await viem.deployContract('MockConfidentialToken');
+    const [one, two] = [(await deployFunded()).vault, (await deployFunded()).vault];
+    await testClient.setAutomine(false);
+    const plain = await owner.sendTransaction({ to: bob.account.address, value: 1n, gas: 21_000n }); // not Zama
+    const first = await one.write.shareBalance({ gas: 1_000_000n });
+    const second = await token.write.mint([two.address, 5n], { gas: 1_000_000n });
+    await testClient.mine({ blocks: 1 });
+    await testClient.setAutomine(true);
+    const blocks = await Promise.all(
+      [plain, first, second].map((hash) => publicClient.getTransactionReceipt({ hash })),
+    );
+    assert.equal(new Set(blocks.map((b) => b.blockNumber)).size, 1);
+    assert.equal(await countNeighbours(publicClient, first), 0);
+    assert.equal(await countNeighbours(publicClient, second), 1);
+
+    const old = await runRecorder(empty(), 1, deps());
+    for (const s of old.pairs.flatMap((p) => [p.real, p.fake])) delete s.neighbours;
+    const filled = await runRecorder(old, 1, deps());
+    assert.equal(filled.pairs.length, 1);
+    assert.equal(filled.pairs[0]?.real.neighbours, 0);
+    assert.equal(filled.pairs[0].fake.neighbours, 0);
   });
 
   void it('uses the same footprint code on the site', function () {

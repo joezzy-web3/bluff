@@ -6,8 +6,8 @@ import { formatEther, keccak256, parseAbi, parseEventLogs, toHex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
 import { deriveSecret, packLocation, packNote, pinPairProblem } from '../lib/credential.js';
-import type { ProofRecord } from '../lib/footprint.js';
-import { type Kind, mismatches, runRecorder } from '../lib/recorder.js';
+import { type ProofRecord, tally } from '../lib/footprint.js';
+import { countNeighbours, type Kind, runRecorder } from '../lib/recorder.js';
 import { createTestnetFhevm, userDecrypt, withRetry } from '../lib/testnet.js';
 
 // The running record behind the Verify page: `npm run record` adds pairs until there are
@@ -215,6 +215,7 @@ const run = runRecorder(record, target, {
     withRetry('reading the send', () =>
       Promise.all([publicClient.getTransaction({ hash }), publicClient.getTransactionReceipt({ hash })]),
     ),
+  neighbours: (hash) => withRetry('reading the block', () => countNeighbours(publicClient, hash)),
   async cancel(address) {
     const vault = await vaultAsGuardian(address);
     // Reuse a proposal Guardian 1 already made for this same transfer, if a run stopped in between.
@@ -256,7 +257,11 @@ try {
 
 const after = await balances();
 const used = before.map((b, i) => b - (after[i] ?? 0n)).reduce((x, y) => x + y, 0n);
-console.log(`\n${String(record.pairs.length)} pairs, ${String(mismatches(record))} with a difference.`);
+const count = tally(record.pairs);
+console.log(
+  `\n${String(record.pairs.length)} pairs: ${String(count.same)} identical, ${String(count.shared)} shared a block, ` +
+    `${String(count.different)} different.`,
+);
 console.log(`Alarm in the real-PIN vault: ${record.alarms?.real === true ? 'RAISED (wrong!)' : 'quiet'}`);
 console.log(`Alarm in the fake-PIN vault: ${record.alarms?.fake === true ? 'RAISED' : 'quiet (wrong!)'}`);
 console.log(`Added ${String(record.pairs.length - started)} pairs; gas used in all: ${formatEther(used)} tBNB.`);

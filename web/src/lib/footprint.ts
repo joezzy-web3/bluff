@@ -54,8 +54,39 @@ export function differences(a: Footprint, b: Footprint): (keyof Footprint)[] {
   return (['status', 'work', 'bytes', 'events', 'shape'] as const).filter((k) => a[k] !== b[k]);
 }
 
-export type RecordedSend = { hash: `0x${string}`; footprint: Footprint };
+export type RecordedSend = {
+  hash: `0x${string}`;
+  footprint: Footprint;
+  /** Zama transactions ahead of this one in its block. */
+  neighbours?: number;
+};
 export type Pair = { real: RecordedSend; fake: RecordedSend; first: 'real' | 'fake' };
+
+/** Zama meters every app's work per block (HCULimit). The first transaction to use a block resets that
+ * meter, and later ones skip the step, which saves exactly this much gas. */
+const METER_RESET_GAS = 4;
+
+/** `same`: no difference. `shared`: the only difference is the meter step, and the cheaper send is the
+ * one with a neighbour ahead of it in the block. `different`: anything else. */
+export function verdict(a: RecordedSend, b: RecordedSend): 'same' | 'shared' | 'different' {
+  const diff = differences(a.footprint, b.footprint);
+  if (diff.length === 0) return 'same';
+  const [low, high] = a.footprint.work < b.footprint.work ? [a, b] : [b, a];
+  const meterOnly =
+    diff.length === 1 &&
+    diff[0] === 'work' &&
+    high.footprint.work - low.footprint.work === METER_RESET_GAS &&
+    (low.neighbours ?? 0) > 0 &&
+    high.neighbours === 0;
+  return meterOnly ? 'shared' : 'different';
+}
+
+/** How many pairs got each verdict. */
+export function tally(pairs: readonly Pair[]) {
+  const count = { same: 0, shared: 0, different: 0 };
+  for (const p of pairs) count[verdict(p.real, p.fake)]++;
+  return count;
+}
 
 export type ProofRecord = {
   chainId: number;

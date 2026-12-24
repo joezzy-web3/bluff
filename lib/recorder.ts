@@ -1,4 +1,6 @@
-import { type ProofRecord, type RecordedSend, differences, footprint } from './footprint.js';
+import type { PublicClient } from 'viem';
+
+import { differences, footprint, type ProofRecord, type RecordedSend, verdict } from './footprint.js';
 
 // The running record: sends the same kind of transfer with the real and the fake PIN, over and over,
 // and writes down what an observer can measure. The chain, Zama and the file are passed in, so the
@@ -14,6 +16,7 @@ export type RecorderDeps = {
   /** One request, typed with this kind's PIN. `sent` runs as soon as the hash is known. */
   send: (kind: Kind, vault: Hash) => Promise<Hash>;
   observe: (hash: Hash) => Promise<Parameters<typeof footprint>>;
+  neighbours: (hash: Hash) => Promise<number>;
   /** Two guardians stop the pending transfer, so the next one can be sent. */
   cancel: (vault: Hash) => Promise<void>;
   readAlarm: (vault: Hash) => Promise<boolean>;
@@ -24,9 +27,17 @@ export type RecorderDeps = {
 
 const other = (kind: Kind): Kind => (kind === 'real' ? 'fake' : 'real');
 
-/** Every pair that differs, mismatches included in the published record. */
-export function mismatches(record: ProofRecord): number {
-  return record.pairs.filter((p) => differences(p.real.footprint, p.fake.footprint).length > 0).length;
+/** Zama transactions ahead of `hash` in its block: they log from the same contracts as our send does. */
+export async function countNeighbours(client: PublicClient, hash: Hash): Promise<number> {
+  const mine = await client.getTransactionReceipt({ hash });
+  const shared = new Set(mine.logs.map((l) => l.address.toLowerCase()).filter((a) => a !== mine.to?.toLowerCase()));
+  const block = await client.getBlock({ blockNumber: mine.blockNumber });
+  let count = 0;
+  for (const earlier of block.transactions.slice(0, mine.transactionIndex)) {
+    const receipt = await client.getTransactionReceipt({ hash: earlier });
+    if (receipt.logs.some((l) => shared.has(l.address.toLowerCase()))) count++;
+  }
+  return count;
 }
 
 export async function runRecorder(record: ProofRecord, target: number, deps: RecorderDeps): Promise<ProofRecord> {
@@ -47,6 +58,15 @@ export async function runRecorder(record: ProofRecord, target: number, deps: Rec
   }
   const vaultOf = (kind: Kind) => record.vaults[kind] as Hash;
 
+  // Sends recorded before neighbours were counted.
+  for (const sent of record.pairs
+    .flatMap((p) => [p.real, p.fake])
+    .concat(record.open?.real ?? [], record.open?.fake ?? [])) {
+    if (sent.neighbours !== undefined) continue;
+    sent.neighbours = await deps.neighbours(sent.hash);
+    save(record);
+  }
+
   while (record.pairs.length < target) {
     record.open ??= { first: (deps.coin ?? (() => Math.random() < 0.5))() ? 'real' : 'fake' };
     const open = record.open;
@@ -55,6 +75,8 @@ export async function runRecorder(record: ProofRecord, target: number, deps: Rec
       const hash = await deps.send(kind, vaultOf(kind));
       const sent: RecordedSend = { hash, footprint: footprint(...(await deps.observe(hash))) };
       open[kind] = sent;
+      save(record);
+      sent.neighbours = await deps.neighbours(hash);
       save(record);
       if (sent.footprint.status !== 'success') throw new Error(`the ${kind} send failed on-chain: ${hash}`);
       await deps.cancel(vaultOf(kind));
@@ -67,7 +89,11 @@ export async function runRecorder(record: ProofRecord, target: number, deps: Rec
     const diff = differences(real.footprint, fake.footprint);
     log(
       `pair ${String(record.pairs.length)}/${String(target)}: gas ${String(real.footprint.gas)} / ${String(fake.footprint.gas)}, ` +
-        (diff.length === 0 ? 'no difference' : `DIFFERENT: ${diff.join(', ')}`),
+        {
+          same: 'no difference',
+          shared: 'shared a block with another Zama app',
+          different: `DIFFERENT: ${diff.join(', ')}`,
+        }[verdict(real, fake)],
     );
   }
 

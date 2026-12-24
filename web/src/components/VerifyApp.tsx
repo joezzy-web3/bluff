@@ -4,8 +4,8 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import { Logo } from "@/components/Logo";
-import { differences, type Footprint } from "@/lib/footprint";
-import { type Alarm, MISMATCHES, openAlarm, PAIRS, readSend, RECORD } from "@/lib/verify";
+import { type Footprint, verdict } from "@/lib/footprint";
+import { type Alarm, COUNT, openAlarm, PAIRS, readSend, RECORD } from "@/lib/verify";
 
 // Spot the fake: two real testnet sends read live, a guess, then the alarms opened in this tab.
 // Nothing here says which side is which until both alarms have been decrypted.
@@ -133,10 +133,13 @@ export function VerifyApp() {
     }
   };
 
-  const diff = seen ? differences(...seen.prints) : [];
+  const [sendA, sendB] = dealt ? dealt.order.map((k) => RECORD.pairs[dealt.pair][k]) : [];
+  const result = seen
+    ? verdict({ ...sendA, footprint: seen.prints[0] }, { ...sendB, footprint: seen.prints[1] })
+    : undefined;
+  const meterGap = seen ? Math.abs(seen.prints[0].work - seen.prints[1].work) : 0;
   const rawGas = seen ? Math.abs(seen.prints[0].gas - seen.prints[1].gas) : 0;
   const fakeSide: Side | undefined = alarms ? (alarms[0].raised ? "A" : "B") : undefined;
-  const hash = (i: 0 | 1) => (dealt ? RECORD.pairs[dealt.pair][dealt.order[i]].hash : undefined);
 
   return (
     <main className="min-h-dvh bg-void px-6 pb-24 lg:px-28">
@@ -159,18 +162,20 @@ export function VerifyApp() {
 
         <section className="flex flex-col gap-4" aria-label="The two sends">
           <div className="flex flex-col items-center gap-6 md:flex-row md:items-start md:justify-between">
-            <Slip side="A" hash={hash(0)} print={seen?.prints[0]} alarm={alarms?.[0]} />
-            <Slip side="B" hash={hash(1)} print={seen?.prints[1]} alarm={alarms?.[1]} />
+            <Slip side="A" hash={sendA?.hash} print={seen?.prints[0]} alarm={alarms?.[0]} />
+            <Slip side="B" hash={sendB?.hash} print={seen?.prints[1]} alarm={alarms?.[1]} />
           </div>
           <p className="font-mono text-[13px] leading-relaxed text-dim" aria-live="polite">
             {!seen
               ? "Reading both from BSC testnet…"
               : `${seen.live ? "Read live from BSC testnet." : "Testnet is slow, so this is from the record."} ${
-                  diff.length > 0
+                  result === "different"
                     ? "These two differ, and we publish that too."
-                    : rawGas > 0
-                      ? `The ${n(rawGas)} gas gap is random encrypted data, not the PIN.`
-                      : ""
+                    : result === "shared"
+                      ? `Of the ${n(rawGas)} gas gap, ${n(meterGap)} is another app in the same block and the rest is random encrypted data. Not the PIN.`
+                      : rawGas > 0
+                        ? `The ${n(rawGas)} gas gap is random encrypted data, not the PIN.`
+                        : ""
                 }`}
           </p>
         </section>
@@ -215,8 +220,10 @@ export function VerifyApp() {
 
         <footer className="flex flex-wrap items-baseline justify-between gap-4 border-t-2 border-dashed border-chalk/40 pt-6 font-mono text-[14px]">
           <span>
-            <b className="text-gold">{n(PAIRS)}</b> {PAIRS === 1 ? "pair" : "pairs"} on record ·{" "}
-            <b className="text-gold">{n(MISMATCHES)}</b> with a difference
+            <b className="text-gold">{n(PAIRS)}</b> {PAIRS === 1 ? "pair" : "pairs"} ·{" "}
+            <b className="text-gold">{n(COUNT.same)}</b> identical
+            {COUNT.shared > 0 && ` · ${n(COUNT.shared)} shared a block`}
+            {COUNT.different > 0 && ` · ${n(COUNT.different)} different`}
             {RECORD.unrecorded > 0 && ` · ${n(RECORD.unrecorded)} lost to a dropped connection`}
           </span>
           <a className="text-dim hover:text-gold" href={RECORD_URL}>
