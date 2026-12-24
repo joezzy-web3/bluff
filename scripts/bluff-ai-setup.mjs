@@ -1,9 +1,9 @@
 // Makes Bluff AI's secrets on this machine and prints only what is safe to share.
-//   node scripts/bluff-ai-setup.mjs          create ~/.bluff-ai.env (once) and print the two addresses
+//   node scripts/bluff-ai-setup.mjs          create ~/.bluff-ai.env (once) and print the public addresses
 //   node scripts/bluff-ai-setup.mjs vercel   print the commands that copy each secret into Vercel
 // The file is readable only by you. Its values never appear on screen.
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,6 +16,7 @@ const SECRETS = [
   'BLUFF_AI_STORE_KEY',
   'BLUFF_AI_CRON_SECRET',
   'BLUFF_AI_WEBHOOK_SECRET',
+  'POOL_HELPER_KEY',
 ];
 
 function load() {
@@ -47,6 +48,12 @@ if (!existsSync(FILE)) {
   console.log(`Created ${FILE} (only you can read it).`);
 }
 
+// The funding pool's helper came later: its own wallet, so its gas is never Bluff AI's.
+if (!load().POOL_HELPER_KEY) {
+  appendFileSync(FILE, `POOL_HELPER_KEY=${generatePrivateKey()}\n`);
+  console.log(`Added the pool helper's key to ${FILE}.`);
+}
+
 const env = load();
 if (process.argv[2] === 'vercel') {
   console.log('# Run these in ~/bluff/web (after `npx vercel link`). Values are piped, never shown:');
@@ -61,4 +68,7 @@ if (process.argv[2] === 'vercel') {
     `  Bluff AI guardian: ${privateKeyToAccount(env.BLUFF_AI_GUARDIAN_KEY).address}  <- send it a little tBNB for gas`,
   );
   console.log(`  Bluff AI contact:  ${privateKeyToAccount(env.BLUFF_AI_CONTACT_KEY).address}`);
+  console.log(
+    `  Pool helper:       ${privateKeyToAccount(env.POOL_HELPER_KEY).address}  <- send it a little tBNB for gas`,
+  );
 }

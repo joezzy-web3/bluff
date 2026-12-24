@@ -46,6 +46,7 @@
     "verify:sepolia": "hardhat verify --network sepolia",
     "mcp": "tsx mcp/bluff-mcp.ts",
     "export:web": "node scripts/export-web.mjs",
+    "check:deploy": "node scripts/check-deploy.mjs",
     "record": "hardhat run scripts/record.ts",
     "bluff-ai:setup": "node scripts/bluff-ai-setup.mjs",
     "bluff-ai:cloudflare": "bash scripts/bluff-ai-cloudflare.sh"
