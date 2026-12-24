@@ -1,6 +1,7 @@
 import "server-only";
 
 import { bluffAi } from "./config";
+import { memoryStore } from "./memory";
 
 // Bluff AI's small memory: which vaults it watches, which family chats to message, invite codes,
 // and which alarms it has already handled. Upstash Redis over REST when configured; otherwise a
@@ -10,7 +11,7 @@ import { bluffAi } from "./config";
 export type Member = { chatId: string; from: number; tag: string };
 
 type Cmd = (string | number)[];
-const memory = new Map<string, string | Set<string>>();
+const memory = memoryStore();
 
 async function redis<T>(cmd: Cmd): Promise<T> {
   if (bluffAi.storeUrl && bluffAi.storeToken) {
@@ -23,35 +24,7 @@ async function redis<T>(cmd: Cmd): Promise<T> {
     if (!res.ok) throw new Error(`store ${String(cmd[0])} failed`);
     return ((await res.json()) as { result: T }).result;
   }
-  const [op, key, ...rest] = cmd.map(String);
-  const set = () => {
-    const v = memory.get(key);
-    if (v instanceof Set) return v;
-    const s = new Set<string>();
-    memory.set(key, s);
-    return s;
-  };
-  switch (op) {
-    case "SADD":
-      rest.forEach((m) => set().add(m));
-      return 1 as T;
-    case "SREM":
-      rest.forEach((m) => set().delete(m));
-      return 1 as T;
-    case "SMEMBERS":
-      return [...set()] as T;
-    case "SET":
-      // NX: only if absent; returns null when it already existed (Redis semantics).
-      if (rest.includes("NX") && memory.has(key)) return null as T;
-      memory.set(key, rest[0]);
-      return "OK" as T;
-    case "GET":
-      return ((memory.get(key) as string | undefined) ?? null) as T;
-    case "DEL":
-      return (memory.delete(key) ? 1 : 0) as T;
-    default:
-      throw new Error(`unsupported ${op}`);
-  }
+  return memory(cmd) as T;
 }
 
 /* ---- chat IDs are encrypted at rest (AES-GCM) ---- */
@@ -131,14 +104,17 @@ export const store = {
 
   /** Invite codes from the owner's signed request: one day, five people. */
   saveInvite: (code: string, vault: string) => redis(["SET", `bai:invite:${code}`, v(vault), "EX", 86_400]),
-  async useInvite(code: string): Promise<string | null> {
-    const vault = await redis<string | null>(["GET", `bai:invite:${code}`]);
-    if (!vault) return null;
+  inviteVault: (code: string) => redis<string | null>(["GET", `bai:invite:${code}`]),
+  /** Uses up one of the link's five places. */
+  async takePlace(code: string): Promise<boolean> {
     for (let i = 0; i < 5; i++) {
-      if ((await redis<string | null>(["SET", `bai:invite:${code}:${i}`, "1", "NX", "EX", 2 * 86_400])) === "OK") return vault;
+      if ((await redis<string | null>(["SET", `bai:invite:${code}:${i}`, "1", "NX", "EX", 2 * 86_400])) === "OK") return true;
     }
-    return null;
+    return false;
   },
+  /** One join at a time per person, so tapping Start ten times at once still counts as one. */
+  claimJoin: async (vault: string, chatId: string) =>
+    (await redis<string | null>(["SET", await sentKey(vault, "join", chatId), "1", "NX", "EX", 30])) === "OK",
 
   /** True up to `max` times a day for one vault and one kind of spending. */
   async budget(vault: string, kind: string, max: number): Promise<boolean> {

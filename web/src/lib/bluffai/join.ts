@@ -10,7 +10,10 @@ export const JOIN_WAIT = 3 * DAY;
 type Member = { chatId: string; from: number; tag: string };
 
 export type JoinDeps = {
-  useInvite: (code: string) => Promise<string | null>;
+  inviteVault: (code: string) => Promise<string | null>;
+  /** Uses up one of the link's places; false when none are left. */
+  takePlace: (code: string) => Promise<boolean>;
+  claimJoin: (vault: string, chatId: string) => Promise<boolean>;
   createdAt: (vault: string) => Promise<number>; // ms
   members: (vault: string) => Promise<Member[]>;
   addChat: (vault: string, member: Member) => Promise<unknown>;
@@ -29,11 +32,17 @@ export async function handleMessage(chatId: string, name: string, text: string, 
   if (tag) return remove(chatId, tag, d);
 
   const code = /^\/start\s+([\w-]{8,32})$/u.exec(text)?.[1];
-  const vault = code ? await d.useInvite(code) : null;
-  if (!vault) return void (await d.send(chatId, "This bot needs a fresh invite link from a friend who uses Bluff."));
+  const vault = code ? await d.inviteVault(code) : null;
+  const stale = () => d.send(chatId, "This bot needs a fresh invite link from a friend who uses Bluff.");
+  if (!code || !vault) return void (await stale());
+
+  // Tapping Start again changes nothing: no place used up, no second entry, no new waiting time.
+  if (!(await d.claimJoin(vault, chatId))) return;
+  const others = await d.members(vault);
+  if (others.some((m) => m.chatId === chatId)) return void (await d.send(chatId, "You're already on the list."));
+  if (!(await d.takePlace(code))) return void (await stale());
 
   const now = d.now();
-  const others = (await d.members(vault)).filter((m) => m.chatId !== chatId);
   const firstDay = now - (await d.createdAt(vault)) < DAY;
   const member = { chatId, from: firstDay ? now : now + JOIN_WAIT, tag: d.newTag() };
   await d.saveTag(member.tag, vault);

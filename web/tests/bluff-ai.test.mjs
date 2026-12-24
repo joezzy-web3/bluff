@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 
 import { checkVault } from "../src/lib/bluffai/check.ts";
 import { handleMessage, JOIN_WAIT } from "../src/lib/bluffai/join.ts";
+import { memoryStore } from "../src/lib/bluffai/memory.ts";
 
 const VAULT = "0x4639000000000000000000000000000000007877";
 const HOUR = 3600_000;
@@ -226,7 +227,10 @@ void describe("The family list", () => {
     let n = 0;
     const d = {
       time: 1_800_000_000_000,
-      useInvite: async (c) => (c === "goodcode" ? VAULT : null),
+      places: 5,
+      inviteVault: async (c) => (c === "goodcode" ? VAULT : null),
+      takePlace: async () => d.places > 0 && d.places-- > 0,
+      claimJoin: async () => true,
       createdAt: async () => 1_800_000_000_000 - 90 * DAY,
       members: async () => [...list],
       addChat: async (_, m) => void list.push(m),
@@ -267,5 +271,55 @@ void describe("The family list", () => {
     await handleMessage("x", "", "/start oldcode1", d);
     assert.equal(list.length, 0);
     assert.match(said[0][1], /fresh invite/u);
+  });
+
+  void it("counts one person once, however often they tap Start", async () => {
+    const { d, list, said } = club();
+    for (let i = 0; i < 10; i++) await handleMessage("mum", "Mum", "/start goodcode", d);
+    assert.equal(d.places, 4);
+    assert.equal(list.length, 1);
+    assert.match(said[9][1], /already on the list/u);
+    const waits = list[0].from;
+    d.time += HOUR;
+    await handleMessage("mum", "Mum", "/start goodcode", d);
+    assert.equal(list[0].from, waits);
+    for (const who of ["a", "b", "c", "d", "e"]) await handleMessage(who, who, "/start goodcode", d);
+    assert.equal(list.length, 5); // five people, and the sixth needs a new link
+  });
+
+  void it("counts one person once when the taps arrive together", async () => {
+    const memory = memoryStore();
+    const { d, list } = club({ claimJoin: async (v, c) => memory(["SET", `${v}:${c}`, "1", "NX", "EX", 30]) === "OK" });
+    await Promise.all(Array.from({ length: 10 }, () => handleMessage("mum", "Mum", "/start goodcode", d)));
+    assert.deepEqual([d.places, list.length], [4, 1]);
+  });
+});
+
+void describe("The store on a developer's machine", () => {
+  void it("lets go of a lock when its time is up, like the real one", () => {
+    let time = 0;
+    const run = memoryStore(() => time);
+    const lock = () => run(["SET", "lock", "1", "NX", "EX", 65]);
+    assert.equal(lock(), "OK");
+    assert.equal(lock(), null);
+    run(["SET", "lock", "1", "EX", 20]); // a finished check rests for 20 seconds
+    time += 19_000;
+    assert.equal(lock(), null);
+    time += 1_000;
+    assert.equal(lock(), "OK");
+    time += 65_000;
+    assert.equal(run(["GET", "lock"]), null);
+    assert.equal(run(["DEL", "lock"]), 0);
+  });
+
+  void it("keeps values without an expiry, and never mistakes a value for one", () => {
+    let time = 0;
+    const run = memoryStore(() => time);
+    run(["SET", "plain", "EX"]);
+    run(["SADD", "set", "a", "b"]);
+    run(["SREM", "set", "a"]);
+    time += 10 ** 12;
+    assert.equal(run(["GET", "plain"]), "EX");
+    assert.deepEqual(run(["SMEMBERS", "set"]), ["b"]);
   });
 });

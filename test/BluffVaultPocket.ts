@@ -351,6 +351,27 @@ void describe('Pocket balance', async function () {
     assert.equal(await vault.read.isGuardian([mallory.account.address]), true);
   });
 
+  void it('[final] each new owner request needs its own objections and starts its own 30 days', async function () {
+    const own = await createFixture();
+    const { vault } = await own.deployFunded();
+    const day = 24 * 3600;
+    const ask = () => vault.write.proposeGuardianByOwner([2n, own.mallory.account.address]);
+    const object = async (id: bigint) => {
+      for (const g of [own.guardian, own.guardian2]) await vault.write.veto([id], { account: g.account });
+    };
+    await ask();
+    await own.wait(29 * day);
+    await object(0n);
+    await assert.rejects(vault.write.execute([0n]), /ProposalKilled/);
+    await ask(); // allowed, but the days already waited count for nothing
+    await own.wait(29 * day);
+    await assert.rejects(vault.write.execute([1n]), /NotReady/);
+    await object(1n);
+    await own.wait(2 * day);
+    await assert.rejects(vault.write.execute([1n]), /ProposalKilled/);
+    assert.equal(await vault.read.isGuardian([own.mallory.account.address]), false);
+  });
+
   void it('[external M-1] after an incident, guardians and contacts can tell a real payment from a forced one', async function () {
     const { vault } = await deployFunded(5_000_000_000n);
     const forced = async (user: `0x${string}`) =>
