@@ -102,6 +102,12 @@ export function VerifyApp() {
     return () => clearTimeout(t);
   }, [next]);
 
+  // Zama's key network takes a while, so both alarms start opening now. They stay hidden until the
+  // click; if this try fails, the click starts a new one.
+  useEffect(() => {
+    void Promise.allSettled([openAlarm("real"), openAlarm("fake")]);
+  }, []);
+
   useEffect(() => {
     if (!dealt) return;
     let stale = false;
@@ -122,9 +128,7 @@ export function VerifyApp() {
     setOpening(true);
     setError(false);
     try {
-      const a = await openAlarm(dealt.order[0]);
-      const b = await openAlarm(dealt.order[1]);
-      setAlarms([a, b]);
+      setAlarms(await Promise.all([openAlarm(dealt.order[0]), openAlarm(dealt.order[1])]));
     } catch (e) {
       console.error("[verify]", e);
       setError(true);
@@ -196,7 +200,7 @@ export function VerifyApp() {
             <>
               <h2 className="text-3xl font-semibold tracking-[-.03em]">Now look as their trusted person.</h2>
               <button type="button" className={`${CTA} max-w-sm`} onClick={open} disabled={opening}>
-                {opening ? "DECRYPTING…" : "OPEN BOTH ALARMS"}
+                {opening ? "ASKING ZAMA'S KEY NETWORK…" : "OPEN BOTH ALARMS"}
               </button>
               {error && <p className="font-mono text-sm text-alarm">Zama&apos;s testnet didn&apos;t answer. Try again.</p>}
             </>

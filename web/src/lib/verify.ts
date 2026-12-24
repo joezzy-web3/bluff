@@ -45,8 +45,26 @@ async function decryptor() {
 
 export type Alarm = { raised: boolean; note?: string };
 
-/** Opens a demo vault's alarm the way its alert contact would. */
-export async function openAlarm(kind: "real" | "fake"): Promise<Alarm> {
+const opened = new Map<"real" | "fake", Promise<Alarm>>();
+
+/**
+ * Opens a demo vault's alarm in this tab, once per visit: the page starts it early, and later calls
+ * share the same result. A failed try is forgotten, so the next call starts over.
+ */
+export function openAlarm(kind: "real" | "fake"): Promise<Alarm> {
+  let alarm = opened.get(kind);
+  if (!alarm) {
+    alarm = decryptAlarm(kind).catch((e: unknown) => {
+      opened.delete(kind);
+      throw e;
+    });
+    opened.set(kind, alarm);
+  }
+  return alarm;
+}
+
+/** Decrypts a demo vault's alarm the way its alert contact would. */
+async function decryptAlarm(kind: "real" | "fake"): Promise<Alarm> {
   const vault = RECORD.vaults[kind]!;
   const [client, latch, [note]] = await Promise.all([
     decryptor(),
