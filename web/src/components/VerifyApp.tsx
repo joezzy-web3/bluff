@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import { Logo } from "@/components/Logo";
+import { SiteLinks } from "@/components/SiteLinks";
 import { type Footprint, verdict } from "@/lib/footprint";
 import { type Alarm, COUNT, openAlarm, PAIRS, readSend, RECORD } from "@/lib/verify";
 
@@ -147,13 +148,11 @@ export function VerifyApp() {
 
   return (
     <main className="min-h-dvh bg-void px-6 pb-24 lg:px-28">
-      <nav className="flex items-center justify-between gap-6 py-8">
+      <nav className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 py-8" aria-label="Site">
         <Link href="/" aria-label="Bluff home">
           <Logo size={36} />
         </Link>
-        <Link className="font-mono text-[15px] hover:text-gold" href="/app">
-          Open app →
-        </Link>
+        <SiteLinks current="/verify" />
       </nav>
 
       <div className="mx-auto flex max-w-[760px] flex-col gap-10 pt-4">

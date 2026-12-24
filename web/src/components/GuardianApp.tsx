@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { LogIn, LogOut } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { isAddress, type PublicClient } from "viem";
@@ -18,6 +19,7 @@ import {
 
 import { Logo } from "@/components/Logo";
 import { openWalletPicker } from "@/components/Providers";
+import { SiteLinks } from "@/components/SiteLinks";
 import { unpackLocation, unpackNote } from "@/lib/credential";
 import { CANCEL, readStopState, type StopState } from "@/lib/stop";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
@@ -72,11 +74,11 @@ function Button({
 function Shell({ children, right }: { children: React.ReactNode; right?: React.ReactNode }) {
   return (
     <main className="min-h-dvh bg-void px-6 lg:px-28">
-      <nav className="flex items-center justify-between gap-6 py-8">
-        <span className="flex items-center gap-3">
+      <nav className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 py-8" aria-label="Site">
+        <Link href="/" aria-label="Bluff home">
           <Logo size={36} />
-          <span className="font-mono text-sm tracking-[.08em] text-gold">GUARDIAN</span>
-        </span>
+        </Link>
+        <SiteLinks current="/guardian" className={right ? "order-last w-full md:order-none md:w-auto" : ""} />
         {right}
       </nav>
       <div className="mx-auto flex max-w-[720px] flex-col gap-5 pt-6 pb-24">{children}</div>

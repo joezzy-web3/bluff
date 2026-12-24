@@ -16,7 +16,9 @@ import {
   LogOut,
   Plus,
   Send,
+  ScanSearch,
   Settings,
+  ShieldCheck,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
@@ -718,16 +720,29 @@ export function WalletApp() {
   );
   if (!isConnected) {
     return gate(
-      <Button onClick={openWalletPicker} disabled={connecting}>
-        {connecting ? (
-          "Connecting…"
-        ) : (
-          <span className="inline-flex items-center justify-center gap-2">
-            <LogIn className="size-[18px] text-[#16a34a]" aria-hidden="true" />
-            Connect wallet
-          </span>
-        )}
-      </Button>,
+      <>
+        <Button onClick={openWalletPicker} disabled={connecting}>
+          {connecting ? (
+            "Connecting…"
+          ) : (
+            <span className="inline-flex items-center justify-center gap-2">
+              <LogIn className="size-[18px] text-[#16a34a]" aria-hidden="true" />
+              Connect wallet
+            </span>
+          )}
+        </Button>
+        {/* Only before sign-in: the unlocked wallet never points at the alarm. */}
+        <div className="flex justify-center gap-6 pt-1 text-sm text-dim">
+          <Link href="/verify" className="flex items-center gap-1.5 py-2 hover:text-chalk">
+            <ScanSearch className="size-4" aria-hidden="true" />
+            Spot the fake
+          </Link>
+          <Link href="/guardian" className="flex items-center gap-1.5 py-2 hover:text-chalk">
+            <ShieldCheck className="size-4" aria-hidden="true" />
+            I&apos;m a guardian
+          </Link>
+        </div>
+      </>,
     );
   }
   if (chainId !== CHAIN.id)

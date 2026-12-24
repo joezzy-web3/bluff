@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { Hand } from "@/components/Hand";
 import { SealedGrid } from "@/components/SealedGrid";
+import { SiteLinks } from "@/components/SiteLinks";
 import { ForcedScene, PinPairScene, ProofReceipts, SosScene } from "@/components/Illustrations";
 import { Logo } from "@/components/Logo";
 import record from "@/data/record.json";
@@ -67,9 +68,9 @@ export default function Home() {
       <section className="relative min-h-[900px] overflow-hidden px-6 lg:px-28">
         <div className="pixel-field hills absolute inset-x-0 bottom-0 h-[330px]" aria-hidden="true" />
 
-        <nav className="relative z-20 flex items-center justify-between gap-6 py-8">
+        <nav className="relative z-20 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 py-8">
           <Logo />
-          <div className="hidden gap-11 font-mono text-[15px] md:flex">
+          <div className="hidden gap-8 font-mono text-[14px] text-dim xl:flex">
             <a className="hover:text-gold" href="#how">
               How it works
             </a>
@@ -83,9 +84,7 @@ export default function Home() {
               GitHub
             </a>
           </div>
-          <Link className="font-mono text-[15px] hover:text-gold" href="/app">
-            Open app →
-          </Link>
+          <SiteLinks />
         </nav>
 
         <div className="relative z-10 flex max-w-[640px] flex-col gap-6 pt-8">
@@ -209,6 +208,9 @@ export default function Home() {
         <a className="hover:text-gold" href={`https://testnet.bscscan.com/address/${VAULT}`}>
           Vault {VAULT.slice(0, 6)}…{VAULT.slice(-4)}
         </a>
+        <Link className="hover:text-gold" href="/verify">
+          Spot the fake →
+        </Link>
         <Link className="hover:text-gold" href="/guardian">
           Guardian watch →
         </Link>
