@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { isAddress } from "viem";
 
-import { publicClient } from "@/lib/bluffai/chain";
+import { isBluffVault, publicClient } from "@/lib/bluffai/chain";
 import { bluffAi } from "@/lib/bluffai/config";
 import { inviteMessage } from "@/lib/bluffai/invite";
 import { store } from "@/lib/bluffai/store";
@@ -16,6 +16,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "bad request" }, { status: 400 });
   }
   if (Math.abs(Date.now() - issuedAt) > 10 * 60_000) return NextResponse.json({ error: "expired" }, { status: 400 });
+  if (!(await isBluffVault(vault))) return NextResponse.json({ error: "not a Bluff wallet" }, { status: 400 });
   const owner = (await publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName: "owner" })) as `0x${string}`;
   const valid = await publicClient.verifyMessage({ address: owner, message: inviteMessage(vault, issuedAt), signature });
   if (!valid) return NextResponse.json({ error: "not the owner" }, { status: 403 });

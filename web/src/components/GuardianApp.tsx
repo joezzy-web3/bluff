@@ -591,7 +591,7 @@ export function GuardianApp() {
             {isGuardian && !helper && (
               <div className="mt-6 flex flex-col gap-3">
                 {!iApproved && (
-                  <p className="text-dim">Call them first. Stopping it on-chain is visible and could tip off an attacker.</p>
+                  <p className="text-dim">Don&apos;t call their phone; call the police. Stopping it on-chain is visible too.</p>
                 )}
                 <div className="max-w-sm">
                   {iApproved ? (

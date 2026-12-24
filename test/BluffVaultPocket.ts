@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { parseEventLogs } from 'viem';
 
-import { createFixture, DURESS, POCKET, REAL } from './helpers/fixture.js';
+import { createFixture, DAY, DURESS, POCKET, REAL } from './helpers/fixture.js';
 
 // v0.7: reading the balance takes a credential, and the contract decides what to show for it.
 const GUESS = 555555555555555555555555555555n;
@@ -181,6 +181,79 @@ void describe('Pocket balance', async function () {
       return [hcu.globalHCU, hcu.maxHCUDepth, ...r.logs.map((l) => `${l.topics[0] ?? ''}:${String(l.data.length)}`)];
     };
     assert.deepEqual(await run(DURESS), await run(REAL));
+  });
+
+  void it('[audit] looks are limited per day, so a stolen key cannot try PINs in silence', async function () {
+    const { vault } = await deployFunded(5_000_000_000n);
+    // The attack: a wrong PIN shows a new amount each time, a right one repeats, and neither raises the alarm.
+    assert.notEqual(await shown(vault, GUESS), await shown(vault, GUESS));
+    assert.equal(await shown(vault, DURESS), await shown(vault, DURESS));
+    assert.equal(await vault.read.looksLeft(), 16);
+    for (let i = 0; i < 16; i++) await peek(vault, REAL); // the right PIN counts too: the limit says nothing
+    assert.equal(await vault.read.looksLeft(), 0);
+    await assert.rejects(peek(vault, REAL), /TooManyLooks/);
+    await wait(24 * 3600);
+    assert.equal(await vault.read.looksLeft(), 20);
+    assert.equal(await shown(vault, REAL), 5_000_000_000n);
+  });
+
+  void it('[audit] a send to the token contract, where money would be lost, is refused', async function () {
+    const { vault, token } = await deployFunded();
+    await assert.rejects(request(vault, token.address, 1n, REAL), /BadRecipient/);
+  });
+
+  /** Plays random sends on a fresh vault, checks each against a plain model of the rules, and returns what
+   * an outsider sees at every step: the events and Zama's work for the request and for what follows. */
+  async function play(seed: bigint, pick: (n: bigint) => bigint) {
+    const capDay = 90_000_000n;
+    await f.at(await f.freshDay());
+    const { vault, token } = await deployFunded(700_000_000n, capDay, 1_000_000_000n);
+    let [balance, pocket, paid] = [700_000_000n, POCKET, await balanceOf(token, bob.account.address).catch(() => 0n)];
+    const random = (n: bigint) => (seed = (seed * 6364136223846793005n + 1442695040888963407n) % 2n ** 64n) % n;
+    const min = (...v: bigint[]) => v.reduce((x, y) => (x < y ? x : y));
+    const spent = new Map<bigint, bigint>(); // what left on each UTC day
+    const left = (day: bigint) => capDay - (spent.get(day) ?? 0n);
+    const trace: string[] = [];
+    const see = async (hash: `0x${string}`) => {
+      const { logs } = await publicClient.waitForTransactionReceipt({ hash });
+      const hcu = await fhevm.computeTransactionHCU(hash);
+      const events = logs.map((l) => `${l.topics[0] ?? ''}/${String(l.data.length)}`).join();
+      trace.push(`${String(hcu.globalHCU)} ${String(hcu.maxHCUDepth)} ${events}`);
+    };
+    for (let i = 0; i < 16; i++) {
+      const secret = [REAL, DURESS, GUESS][Number(pick(random(3n)))];
+      const amount = 1n + random(120_000_000n);
+      await see((await request(vault, bob.account.address, amount, secret)).transactionHash);
+      const day = (await vault.read.releaseAt()) / DAY;
+      const quote = min(amount, left(day), balance, secret === REAL ? amount : pocket);
+      assert.equal(await f.pendingAmount(vault), quote, `quote ${String(i)}`);
+      await wait(48 * 3600);
+      if (i % 4 === 3) {
+        await vault.write.proposeAction([0], { account: guardian.account });
+        await see(await vault.write.approve([(await vault.read.proposalCount()) - 1n], { account: guardian2.account }));
+      } else {
+        await see(await vault.write.release());
+        const today = (await publicClient.getBlock()).timestamp / DAY;
+        const out = min(quote, left(today));
+        spent.set(today, (spent.get(today) ?? 0n) + out);
+        [balance, paid] = [balance - out, paid + out];
+        if (secret !== REAL) pocket -= out;
+      }
+      assert.equal(await balanceOf(token, bob.account.address), paid, `send ${String(i)}`);
+      if (i % 4 === 0) {
+        assert.equal(await shown(vault, REAL), balance);
+        assert.equal(await shown(vault, DURESS), pocket);
+      }
+    }
+    return trace;
+  }
+
+  void it('[audit] random sends follow the rules, and the PINs and amounts never show on-chain', async function () {
+    const mixed = await play(20261224n, (n) => n);
+    const onlyReal = await play(77n, () => 0n);
+    const onlyFake = await play(4242n, () => 1n);
+    assert.deepEqual(onlyReal, mixed);
+    assert.deepEqual(onlyFake, mixed);
   });
 
   void it('reports what a look costs', async function () {

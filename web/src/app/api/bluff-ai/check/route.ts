@@ -1,8 +1,7 @@
 import { after, NextResponse } from "next/server";
 import { isAddress } from "viem";
 
-import { liveDeps } from "@/lib/bluffai/chain";
-import { checkVault } from "@/lib/bluffai/check";
+import { runCheck } from "@/lib/bluffai/chain";
 import { bluffAiReady } from "@/lib/bluffai/config";
 
 export const maxDuration = 60;
@@ -15,7 +14,7 @@ export async function POST(req: Request) {
     after(async () => {
       const started = Date.now();
       try {
-        await checkVault(vault, liveDeps(vault));
+        await runCheck(vault);
         console.log(`[bluff-ai] check finished in ${Date.now() - started} ms`); // never the outcome
       } catch (e) {
         console.error("[bluff-ai] check failed", (e as Error).message);

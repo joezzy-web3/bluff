@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { liveDeps } from "@/lib/bluffai/chain";
-import { checkVault } from "@/lib/bluffai/check";
+import { runCheck } from "@/lib/bluffai/chain";
 import { bluffAi, bluffAiReady } from "@/lib/bluffai/config";
 import { store } from "@/lib/bluffai/store";
 
@@ -19,7 +18,7 @@ export async function GET(req: Request) {
   const results = await Promise.all(
     vaults.map(async (v) => {
       try {
-        return (await checkVault(v as `0x${string}`, liveDeps(v as `0x${string}`))).state;
+        return await runCheck(v as `0x${string}`);
       } catch (e) {
         console.error("[bluff-ai] sweep", v, (e as Error).message);
         return "failed";

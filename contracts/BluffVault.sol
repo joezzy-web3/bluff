@@ -4,20 +4,20 @@ pragma solidity 0.8.27;
 import {FHE, ebool, euint64, euint256, externalEuint64, externalEuint256} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaBscConfig, ZamaConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 
-/// @notice The two ERC-7984 calls the vault needs.
 /// @dev Zama's Confidential Token Wrappers Registry: the official list of ERC-7984 wrappers.
 interface IWrapperRegistry {
     function isConfidentialTokenValid(address confidentialToken) external view returns (bool);
 }
 
+/// @dev The two ERC-7984 calls the vault needs.
 interface IConfidentialToken {
     function confidentialBalanceOf(address account) external view returns (euint64);
     function confidentialTransfer(address to, euint64 amount) external returns (euint64);
 }
 
 /// @title Bluff vault, v0.7
-/// @notice A vault where the attacker can't tell you raised the alarm. The credential decides only
-/// whether the alarm is raised; it never changes the payout.
+/// @notice A vault where the attacker can't tell you raised the alarm. Without the real credential a
+/// request raises it, and can never pay out more than the pocket: the balance the fake one shows.
 /// v0.5: audit fixes on v0.4 (single-use secret inputs, no request-time bucket reservation,
 /// proposal expiry and binding, majority veto, address-based contacts, role separation).
 /// v0.6: token must be an official Zama wrapper (registry check), first request costs the same
@@ -43,6 +43,9 @@ contract BluffVault is ZamaBscConfig {
     /// @dev Only the factory that deployed the implementation can initialize a clone, and it does so
     /// in the same transaction that makes it.
     address private immutable _factory = msg.sender;
+    /// @notice Balance looks allowed per UTC day. A look never raises the alarm, so without a limit a
+    /// stolen owner key could try every PIN in silence.
+    uint8 public constant MAX_LOOKS = 20;
     uint64 private constant JUNK_BOUND = 2 ** 28; // about 268 units of a 6-decimal token
 
     /// @notice Everything public a vault starts with.
@@ -107,6 +110,9 @@ contract BluffVault is ZamaBscConfig {
 
     // Every secret-carrying input handle is single-use, so a public ciphertext cannot be replayed.
     mapping(bytes32 => bool) private _usedInput;
+
+    uint64 private _lookDay;
+    uint8 private _looks; // looks used on _lookDay, whatever credential they used
 
     bool public hasPending;
     bool private _pendingRegistered; // the pending request created firstSeen[pendingTo]
@@ -176,6 +182,7 @@ contract BluffVault is ZamaBscConfig {
     error NothingPending();
     error TooEarly();
     error BadRecipient();
+    error TooManyLooks();
     error BadConfig();
     error NotGuardian();
     error BadProposal();
@@ -308,6 +315,10 @@ contract BluffVault is ZamaBscConfig {
     /// @param reader The only account that can decrypt the answer. The app passes a key made in the
     /// open tab and thrown away with it, so the owner's own key never holds a right to a balance.
     function peek(externalEuint256 encSecret, bytes calldata proof, address reader) external onlyOwner {
+        uint64 day = _dayOf(block.timestamp);
+        if (_lookDay != day) (_lookDay, _looks) = (day, 0);
+        if (_looks >= MAX_LOOKS) revert TooManyLooks();
+        _looks++;
         _consume(externalEuint256.unwrap(encSecret));
         euint256 secret = FHE.fromExternal(encSecret, proof);
         euint64 balance = token.confidentialBalanceOf(address(this));
@@ -331,7 +342,7 @@ contract BluffVault is ZamaBscConfig {
         bytes calldata locationProof
     ) external onlyOwner {
         if (hasPending) revert PendingExists();
-        if (to == address(0) || to == address(this)) revert BadRecipient();
+        if (to == address(0) || to == address(this) || to == address(token)) revert BadRecipient();
         requestCount++;
 
         ebool firstDuress = _updateAlarm(encSecret, secretProof);
@@ -855,6 +866,11 @@ contract BluffVault is ZamaBscConfig {
     ) external view returns (uint64 created, uint64 expiresAt, uint8 vetoes, bool ownerTrack) {
         Proposal storage p = _proposals[id];
         return (p.created, p.ownerTrack ? 0 : p.created + PROPOSAL_TTL, p.vetoes, p.ownerTrack);
+    }
+
+    /// @notice Balance looks left today (UTC).
+    function looksLeft() external view returns (uint8) {
+        return _lookDay == _dayOf(block.timestamp) ? MAX_LOOKS - _looks : MAX_LOOKS;
     }
 
     /// @notice Ciphertext handles only; decrypting needs an ACL grant.

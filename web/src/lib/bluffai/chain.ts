@@ -2,15 +2,15 @@ import "server-only";
 
 import { bscTestnet as fheBscTestnet } from "@fhevm/sdk/chains";
 import { createFhevmDecryptClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig } from "@fhevm/sdk/viem";
-import { createPublicClient, createWalletClient, http, type PublicClient } from "viem";
+import { createPublicClient, createWalletClient, http, parseAbi, type PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
 import { unpackLocation, unpackNote } from "@/lib/credential";
 import { userDecrypt } from "@/lib/fhe";
 import { CANCEL, readStopState } from "@/lib/stop";
-import { CHAIN, FEES, VAULT_ABI } from "@/lib/vault";
+import { CHAIN, FACTORY, FEES, VAULT_ABI } from "@/lib/vault";
 
-import type { Deps } from "./check";
+import { checkVault, type Deps } from "./check";
 import { bluffAi } from "./config";
 import { writeMessage } from "./message";
 import { store } from "./store";
@@ -40,6 +40,49 @@ const place = (packed: unknown) => {
 
 const read = <T>(vault: `0x${string}`, functionName: string, args: readonly unknown[] = []) =>
   publicClient.readContract({ address: vault, abi: VAULT_ABI, functionName, args } as never) as Promise<T>;
+
+/** More than a Stop needs, and a ceiling on what any one call can spend. */
+const GAS_LIMIT = 1_500_000n;
+
+const genuine = new Map<string, boolean>();
+let implementation: `0x${string}` | undefined;
+/**
+ * True only for a vault our factory made: its code is exactly a clone of the factory's vault, and only
+ * the factory can set one up. Anyone can post any address here, and a made-up contract could
+ * otherwise claim Bluff AI as its guardian and burn the gas of every call it answers.
+ */
+export async function isBluffVault(vault: `0x${string}`): Promise<boolean> {
+  const key = vault.toLowerCase();
+  const known = genuine.get(key);
+  if (known !== undefined) return known;
+  if (/^0x0+$/u.test(FACTORY)) return false;
+  implementation ??= await publicClient.readContract({
+    address: FACTORY,
+    abi: parseAbi(["function implementation() view returns (address)"]),
+    functionName: "implementation",
+  });
+  const code = await publicClient.getCode({ address: vault });
+  if (!code) return false; // not there yet: ask again next time
+  const clone = `0x363d3d373d3d3d363d73${implementation.slice(2)}5af43d82803e903d91602b57fd5bf3`;
+  const ok = code.toLowerCase() === clone.toLowerCase();
+  if (genuine.size > 5000) genuine.clear();
+  genuine.set(key, ok);
+  return ok;
+}
+
+/** One check of one vault at a time, so a ping and the timer can't both act on the same alarm. */
+export async function runCheck(vault: `0x${string}`): Promise<string> {
+  if (!(await isBluffVault(vault))) {
+    await store.unwatch(vault);
+    return "not-watched";
+  }
+  if (!(await store.lock(vault))) return "busy";
+  try {
+    return (await checkVault(vault, liveDeps(vault))).state;
+  } finally {
+    await store.unlock(vault);
+  }
+}
 
 /** The real-world pieces for checkVault: this chain, Zama's relayer, the store, Telegram, the model. */
 export function liveDeps(vault: `0x${string}`): Deps {
@@ -86,7 +129,7 @@ export function liveDeps(vault: `0x${string}`): Deps {
       return { openId: s.open?.id, aiApproved: i >= 0 && Boolean(s.open?.approved[i]) };
     },
     async approve(id) {
-      const hash = await wallet.writeContract({ address: vault, abi: VAULT_ABI, functionName: "approve", args: [id], ...FEES });
+      const hash = await wallet.writeContract({ address: vault, abi: VAULT_ABI, functionName: "approve", args: [id], gas: GAS_LIMIT, ...FEES });
       await publicClient.waitForTransactionReceipt({ hash });
     },
     async proposeStop() {
@@ -95,6 +138,7 @@ export function liveDeps(vault: `0x${string}`): Deps {
         abi: VAULT_ABI,
         functionName: "proposeAction",
         args: [CANCEL],
+        gas: GAS_LIMIT,
         ...FEES,
       });
       await publicClient.waitForTransactionReceipt({ hash });

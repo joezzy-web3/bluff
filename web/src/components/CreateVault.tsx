@@ -538,7 +538,7 @@ export function CreateVault({
             />
           </div>
         )}
-        <p className="pt-5 text-center text-sm text-dim">Small, but believable.</p>
+        <p className="pt-5 text-center text-sm text-dim">Believable, and less than you plan to keep here.</p>
         <div className="mt-auto pt-6">
           <GoldButton onClick={go("people")} disabled={!pocketOk}>
             Next

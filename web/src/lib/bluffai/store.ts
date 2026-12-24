@@ -93,6 +93,10 @@ async function sentKey(vault: string, releaseAt: number, chatId: string) {
 
 export const store = {
   watch: (vault: string) => redis(["SADD", "bai:vaults", v(vault)]),
+  unwatch: (vault: string) => redis(["SREM", "bai:vaults", v(vault)]),
+  /** Held for one check; lapses by itself if that check dies. */
+  lock: async (vault: string) => (await redis<string | null>(["SET", `bai:lock:${v(vault)}`, "1", "NX", "EX", 65])) === "OK",
+  unlock: (vault: string) => redis(["DEL", `bai:lock:${v(vault)}`]),
   watched: () => redis<string[]>(["SMEMBERS", "bai:vaults"]),
 
   /** A family member joined via the bot: keep their chat (sealed) and the plain id hash for removal. */

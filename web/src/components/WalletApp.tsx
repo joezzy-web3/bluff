@@ -183,10 +183,11 @@ function Coin({ confidential = false, size = 36 }: { confidential?: boolean; siz
   );
 }
 
-/** Two decimals at least, so every balance reads the same way: 84.20, not 84.2. */
+/** Always two decimals, rounded down. The vault answers a mistyped PIN with a random amount, and six
+ * decimals would give that away. */
 function money(v: bigint) {
   const [whole, cents = ""] = formatUnits(v, DECIMALS).split(".");
-  return `${whole}.${cents.padEnd(2, "0")}`;
+  return `${whole}.${cents.padEnd(2, "0").slice(0, 2)}`;
 }
 
 function PinPad({ value, onChange }: { value: string; onChange: (v: string) => void }) {
@@ -424,7 +425,8 @@ export function WalletApp() {
   }, [pc, vault.token, vault.registry]);
 
   const amountOk = /^\d+(\.\d{1,6})?$/u.test(amount) && Number(amount) > 0;
-  const toOk = isAddress(to) && to.toLowerCase() !== vaultAddr.toLowerCase();
+  const toOk =
+    isAddress(to) && ![vaultAddr, vault.token ?? ""].some((a) => a.toLowerCase() === to.toLowerCase());
   const credential = usePhrase ? phrase : pin;
   const credentialOk = usePhrase ? phrase.trim().split(/\s+/u).length >= 2 : pin.length === PIN_DIGITS;
   const errorText = (e: unknown, fallback: string) => {
@@ -452,6 +454,8 @@ export function WalletApp() {
     setScreen("peeking");
     try {
       setProgress("Checking");
+      const left = await pc.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "looksLeft" });
+      if (left === 0) throw new Error("Too many tries. Try again tomorrow.");
       const secret = await deriveSecret(credential, CHAIN.id, vaultAddr);
       setPin("");
       setPhrase("");
@@ -552,7 +556,8 @@ export function WalletApp() {
         ...FEES,
       });
       setProgress("Sending");
-      await pc.waitForTransactionReceipt({ hash });
+      const receipt = await pc.waitForTransactionReceipt({ hash });
+      if (receipt.status !== "success") throw new Error("Didn't go through. Try again.");
       setSentHash(hash);
       const next = [{ hash, to, amount, at: Date.now() }, ...loadSent(vaultAddr)];
       saveSent(vaultAddr, next);
@@ -578,7 +583,8 @@ export function WalletApp() {
         chain: CHAIN,
         ...FEES,
       });
-      await pc.waitForTransactionReceipt({ hash });
+      const receipt = await pc.waitForTransactionReceipt({ hash });
+      if (receipt.status !== "success") throw new Error("Release failed");
       toast.success("Released");
       setBalance(undefined);
       await vault.refetch();

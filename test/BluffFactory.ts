@@ -114,4 +114,13 @@ void describe('BluffFactory', async function () {
     console.log(`      create and set up: ${String(receipt.gasUsed)} gas, ${String(hcu.globalHCU)} HCU`);
     assert.ok(hcu.globalHCU < 20_000_000);
   });
+
+  void it('[audit] every vault is exactly a clone of the implementation, which is how Bluff AI knows it', async function () {
+    const { vault } = await f.deployFunded();
+    const implementation = await f.factory.read.implementation();
+    assert.equal(
+      (await f.publicClient.getCode({ address: vault.address }))?.toLowerCase(),
+      `0x363d3d373d3d3d363d73${implementation.slice(2)}5af43d82803e903d91602b57fd5bf3`.toLowerCase(),
+    );
+  });
 });
