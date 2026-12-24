@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
+import hre from 'hardhat';
 import { parseEventLogs } from 'viem';
 
 import { createFixture, DAY, DURESS, HOUR, REAL } from './helpers/fixture.js';
@@ -57,7 +58,8 @@ void describe('BluffFactory', async function () {
     ]);
   }
 
-  void it('fits under the contract size limit', function () {
+  // Coverage adds tracking code to every contract, so sizes mean nothing there.
+  void it('fits under the contract size limit', { skip: hre.globalOptions.coverage }, function () {
     const art = JSON.parse(readFileSync('artifacts/contracts/BluffFactory.sol/BluffFactory.json', 'utf8')) as {
       deployedBytecode: string;
     };
