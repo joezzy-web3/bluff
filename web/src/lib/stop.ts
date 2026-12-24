@@ -1,4 +1,4 @@
-import type { PublicClient } from "viem";
+import { BaseError, ContractFunctionRevertedError, type PublicClient } from "viem";
 
 import { VAULT_ABI } from "@/lib/vault";
 
@@ -97,4 +97,59 @@ export async function limitChanges(pc: PublicClient, vault: `0x${string}`, me: `
     }),
   );
   return found.filter((c) => c !== undefined);
+}
+
+export const SWEEP = 1;
+export type MoveState = {
+  recovery: `0x${string}`;
+  /** A move that one guardian asked for and a second can still approve. */
+  open?: { id: bigint; mine: boolean };
+  /** When the newest finished move was asked for, in seconds. */
+  movedAt?: number;
+};
+
+/**
+ * Moving everything but the waiting payment to the recovery address, as guardian `me` sees it. If two
+ * guardians asked at the same moment, each is shown the other's, so one more tap always finishes it.
+ */
+export async function readMoveState(pc: PublicClient, vault: `0x${string}`, me: `0x${string}`): Promise<MoveState> {
+  const read = <T>(functionName: string, args: readonly unknown[] = []) =>
+    pc.readContract({ address: vault, abi: VAULT_ABI, functionName, args } as never) as Promise<T>;
+  const [recovery, guardians, count] = await Promise.all([
+    read<`0x${string}`>("recovery"),
+    read<`0x${string}`[]>("guardians"),
+    read<bigint>("proposalCount"),
+  ]);
+  const now = BigInt(Math.floor(Date.now() / 1000));
+  const newest = Array.from({ length: Number(count > 30n ? 30n : count) }, (_, i) => count - 1n - BigInt(i));
+  const moves = (
+    await Promise.all(
+      newest.map(async (id) => {
+        const [action, , , , executed] = await read<[number, bigint, bigint, number, boolean, string]>("proposalInfo", [id]);
+        if (action !== SWEEP) return undefined;
+        const [created, expiresAt] = await read<[bigint, bigint, number, boolean]>("proposalTimes", [id]);
+        return { id, executed, created, expired: expiresAt < now };
+      }),
+    )
+  ).filter((m) => m !== undefined);
+
+  const last = moves.find((m) => m.executed);
+  let open: MoveState["open"];
+  for (const { id, executed, expired } of moves) {
+    if (executed || expired || (last && id < last.id)) continue;
+    const approved = await Promise.all(guardians.map((g) => read<boolean>("approvedBy", [id, g])));
+    const mine = guardians.some((g, i) => approved[i] && g.toLowerCase() === me.toLowerCase());
+    if (mine && open) continue;
+    // One asked for before a newer payment can't be approved any more.
+    const account = mine ? guardians.find((_, i) => !approved[i]) : me;
+    const call = { address: vault, abi: VAULT_ABI, functionName: "approve", args: [id], account } as const;
+    const dead = await pc.simulateContract(call).then(
+      () => false,
+      (e: unknown) => e instanceof BaseError && Boolean(e.walk((x) => x instanceof ContractFunctionRevertedError)),
+    );
+    if (dead) continue;
+    open = { id, mine };
+    if (!mine) break;
+  }
+  return { recovery, open, movedAt: last && Number(last.created) };
 }

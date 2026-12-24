@@ -54,8 +54,9 @@ This is not a refund after the money is gone. **The money never left.** A paymen
 until then two of your three guardians can cancel it. One starts the stop, a second confirms, and that same moment the
 payment is dead. Your balance, daily limit and fake balance are back as they were.
 
-The contract also lets two guardians move everything else at once to the recovery address you chose when you made the
-wallet. And your guardians can tell a forced payment from a real one, so your own payments still go through.
+With **Move the rest to safety**, two guardians can also send everything else at once to the recovery address you chose
+when you made the wallet. And your guardians can tell a forced payment from a real one, so your own payments still go
+through.
 
 ### If nobody stops it
 

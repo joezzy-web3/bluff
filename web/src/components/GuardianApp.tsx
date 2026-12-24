@@ -24,7 +24,7 @@ import { openWalletPicker } from "@/components/Providers";
 import { SiteLinks } from "@/components/SiteLinks";
 import { useBluffAiOn } from "@/lib/bluffai/client";
 import { unpackLocation, unpackNote } from "@/lib/credential";
-import { CANCEL, limitChanges, ownerChanges, readStopState, type StopState, untouched } from "@/lib/stop";
+import { CANCEL, limitChanges, type MoveState, ownerChanges, readMoveState, readStopState, type StopState, SWEEP, untouched } from "@/lib/stop";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
 import { CHAIN, DECIMALS, FEES, VAULT, VAULT_ABI } from "@/lib/vault";
 import { activeOf, type SavedVault, vaultsOf } from "@/lib/vaultList";
@@ -34,6 +34,7 @@ import { activeOf, type SavedVault, vaultsOf } from "@/lib/vaultList";
 
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const ZERO = /^0x0*$/u;
+const EXPLORER = "https://testnet.bscscan.com";
 
 type Alert = { note?: string; first?: { lat: number; lon: number }; latest?: { lat: number; lon: number } };
 
@@ -61,7 +62,7 @@ function Button({
   const look = ghost
     ? "border-[1.5px] border-chalk/40 text-chalk hover:border-chalk"
     : danger
-      ? "bg-alarm text-chalk hover:brightness-110"
+      ? "bg-alarm text-void hover:brightness-110"
       : "bg-gold text-void hover:brightness-110";
   return (
     <button
@@ -99,12 +100,11 @@ function useStopState(publicClient: PublicClient | undefined, hasPending: boolea
   });
 }
 
-function StopProgress({ state, me }: { state: StopState; me?: string }) {
-  const count = state.open ? state.open.approved.filter(Boolean).length : 0;
+function Approvals({ label, count }: { label: string; count: number }) {
   return (
-    <div className="flex flex-col gap-4">
+    <>
       <div className="flex items-center justify-between">
-        <span>STOP APPROVALS</span>
+        <span>{label}</span>
         <span className={count > 0 ? "text-gold" : "text-dim"}>{count} / 2</span>
       </div>
       <div className="grid grid-cols-2 gap-2" aria-hidden="true">
@@ -118,6 +118,15 @@ function StopProgress({ state, me }: { state: StopState; me?: string }) {
           </div>
         ))}
       </div>
+    </>
+  );
+}
+
+function StopProgress({ state, me }: { state: StopState; me?: string }) {
+  const count = state.open ? state.open.approved.filter(Boolean).length : 0;
+  return (
+    <div className="flex flex-col gap-4">
+      <Approvals label="STOP APPROVALS" count={count} />
       <ul className="flex flex-col gap-2">
         {state.guardians.map((g, i) => {
           const done = state.open?.approved[i] ?? false;
@@ -142,6 +151,100 @@ function StopProgress({ state, me }: { state: StopState; me?: string }) {
         })}
       </ul>
     </div>
+  );
+}
+
+/**
+ * Everything but the waiting payment, moved to the owner's recovery address by two guardians. The card
+ * keeps its height, so "Not now" lands where the first button was and a double tap can't move money.
+ */
+function RestOfMoney({
+  state,
+  alarm,
+  hasPending,
+  readOnly,
+  busy,
+  checking,
+  hash,
+  onCheck,
+  onMove,
+}: {
+  state: MoveState;
+  alarm?: boolean;
+  hasPending: boolean;
+  readOnly: boolean;
+  busy: boolean;
+  checking: boolean;
+  hash?: `0x${string}`;
+  onCheck: () => void;
+  onMove: () => Promise<void>;
+}) {
+  const [sure, setSure] = useState(false);
+  const { open, movedAt, recovery } = state;
+  const asked = open && !open.mine;
+  const moved = !open && movedAt !== undefined;
+  const asking = sure && !open;
+  const move = () => void onMove().then(() => setSure(false));
+  const title = asked
+    ? "A guardian asked to move it"
+    : open
+      ? "Waiting for one more"
+      : asking
+        ? "Move it all?"
+        : moved
+          ? `Moved on ${new Date(movedAt * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}`
+          : "Still in the wallet";
+  return (
+    <Hud className="flex min-h-[368px] flex-col p-6">
+      <span>REST OF THE MONEY:</span>
+      <div className="mt-2 font-sans text-2xl font-medium">{title}</div>
+      <p className="mt-3 text-dim">To their recovery address</p>
+      <p className="mt-1 text-[14px] leading-relaxed break-all">{recovery}</p>
+      {(asked || asking) && <p className="mt-2 text-alarm">This can&apos;t be undone.</p>}
+      {moved && !asking && (
+        <>
+          <p className="mt-2 text-dim">
+            {hasPending ? "The waiting payment is separate. Stop it above." : "A stopped payment or new money stays in the wallet."}
+          </p>
+          {hash && (
+            <a className="mt-3 self-start underline underline-offset-4" href={`${EXPLORER}/tx/${hash}`} target="_blank" rel="noreferrer">
+              View transaction →
+            </a>
+          )}
+        </>
+      )}
+      <div className="mt-auto flex w-full max-w-sm flex-col gap-3 pt-5">
+        {open && (
+          <div className="flex flex-col gap-4 pb-2">
+            <Approvals label="MOVE APPROVALS" count={1} />
+          </div>
+        )}
+        {readOnly ? (
+          <p className="text-dim">Demo helpers hold no gas. Connect a guardian wallet to move it.</p>
+        ) : asked && alarm === undefined ? (
+          <Button onClick={onCheck} disabled={checking}>
+            {checking ? "DECRYPTING…" : "CHECK THE ALARM FIRST"}
+          </Button>
+        ) : asked ? (
+          <Button onClick={move} disabled={busy}>
+            {busy ? "CONFIRM IN WALLET…" : "APPROVE THE MOVE (2 / 2)"}
+          </Button>
+        ) : open ? null : asking ? (
+          <>
+            <Button onClick={move} disabled={busy}>
+              {busy ? "CONFIRM IN WALLET…" : "YES, MOVE IT (1 / 2)"}
+            </Button>
+            <Button ghost onClick={() => setSure(false)} disabled={busy}>
+              NOT NOW
+            </Button>
+          </>
+        ) : (
+          <Button ghost={moved} onClick={() => setSure(true)}>
+            {moved ? "MOVE WHAT'S LEFT" : "MOVE THE REST TO SAFETY"}
+          </Button>
+        )}
+      </div>
+    </Hud>
   );
 }
 
@@ -437,6 +540,47 @@ export function GuardianApp() {
     }
   };
 
+  const moves = useQuery({
+    queryKey: ["move-state", vaultAddr, me],
+    enabled: Boolean(publicClient) && isGuardian,
+    refetchInterval: 8_000,
+    queryFn: () => readMoveState(publicClient as PublicClient, vaultAddr, me as `0x${string}`),
+  });
+  const [moving, setMoving] = useState(false);
+  const [moveHash, setMoveHash] = useState<`0x${string}`>();
+  /** Approves a move another guardian asked for, otherwise asks for one. */
+  const moveRest = async () => {
+    if (!publicClient || !walletClient || !moves.data) return;
+    setMoving(true);
+    try {
+      const fresh = (await moves.refetch({ throwOnError: true })).data!;
+      if (fresh.recovery !== moves.data.recovery) {
+        toast.error("The recovery address just changed. Check it again.");
+        return;
+      }
+      if (fresh.open?.mine) {
+        toast("You already approved. Waiting for another guardian.");
+        return;
+      }
+      const hash = fresh.open
+        ? await walletClient.writeContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "approve", args: [fresh.open.id], chain: CHAIN, ...FEES })
+        : await walletClient.writeContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "proposeAction", args: [SWEEP], chain: CHAIN, ...FEES });
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+      const done = parseEventLogs({ abi: VAULT_ABI, logs: receipt.logs, eventName: "Swept" }).length > 0;
+      if (receipt.status !== "success") toast.error("That didn't go through. Nothing was moved.");
+      else {
+        setMoveHash(done ? hash : undefined);
+        toast.success(done ? "Moved to the recovery address" : "Your approval is in. Waiting for one more guardian.");
+      }
+      await moves.refetch();
+    } catch (e) {
+      const msg = (e as Error).message.split("\n")[0] ?? "Failed";
+      toast.error(/rejected|denied/iu.test(msg) ? "Cancelled in wallet" : msg.slice(0, 140));
+    } finally {
+      setMoving(false);
+    }
+  };
+
   const changes = useQuery({
     queryKey: ["owner-changes", vaultAddr],
     enabled: Boolean(publicClient) && isGuardian,
@@ -688,7 +832,7 @@ export function GuardianApp() {
                     </Button>
                   ) : (
                     <Button danger onClick={stop} disabled={stopping || !stopState.data}>
-                      {stopping ? "CONFIRM IN WALLET…" : stopState.data?.open ? "APPROVE STOP (2 / 2)" : "STOP THIS TRANSFER (1 / 2)"}
+                      {stopping ? "CONFIRM IN WALLET…" : stopState.data?.open ? "APPROVE STOP (2 / 2)" : "STOP IT (1 / 2)"}
                     </Button>
                   )}
                 </div>
@@ -699,6 +843,21 @@ export function GuardianApp() {
           <div className="mt-2 font-sans text-2xl font-medium text-dim">None</div>
         )}
       </Hud>
+
+      {isGuardian && moves.data && (alarm || moves.data.open) && (
+        <RestOfMoney
+          key={vaultAddr}
+          state={moves.data}
+          alarm={alarm}
+          hasPending={hasPending}
+          readOnly={Boolean(helper)}
+          busy={moving}
+          checking={checking}
+          hash={moveHash}
+          onCheck={() => void check()}
+          onMove={moveRest}
+        />
+      )}
 
       {(changes.data?.owners ?? []).map((c) => (
         <Hud key={String(c.id)} className="border-gold p-6">

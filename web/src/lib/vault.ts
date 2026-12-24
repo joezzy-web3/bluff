@@ -37,6 +37,8 @@ export const VAULT_ABI = parseAbi([
   "function vetoedBy(uint256, address) view returns (bool)",
   "function veto(uint256 id)",
   "event Cancelled(address indexed to)",
+  "event Swept(address indexed to)",
+  "function recovery() view returns (address)",
   "event Peeked(bytes32 shown)",
   "function isGuardian(address) view returns (bool)",
   "function isContact(address) view returns (bool)",
