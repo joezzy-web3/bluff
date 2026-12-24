@@ -7,8 +7,8 @@ import { memoryStore } from "./memory";
 // and which alarms it has already handled. Upstash Redis over REST when configured; otherwise a
 // per-instance map, which is enough for a local demo but forgets on every cold start.
 
-/** `from`: told about alarms that start after this time (ms). `tag`: what others answer the bot to remove them. */
-export type Member = { chatId: string; from: number; tag: string };
+/** `from`: told about alarms that start after this time (ms). `held`: waits for a guardian first. `tag`: what others answer the bot to remove them. */
+export type Member = { chatId: string; from: number; tag: string; name?: string; held?: boolean };
 
 type Cmd = (string | number)[];
 const memory = memoryStore();
@@ -66,18 +66,15 @@ async function sentKey(vault: string, event: string, chatId: string) {
   return `bai:sent:${v(vault)}:${event}:${id}`;
 }
 
-const spentKey = () => `pool:spent:${Math.floor(Date.now() / 86_400_000)}`;
+const paceKey = () => `pool:pace:${Math.floor(Date.now() / 86_400_000)}`;
 
 export const store = {
-  /** The funding pool's helper: every wallet it collects for, and how much it has done today. */
+  /** The funding pool's helper: every wallet it collects for, and today's pace. */
   joinPool: (vault: string) => redis(["SADD", "pool:vaults", v(vault)]),
   poolVaults: () => redis<string[]>(["SMEMBERS", "pool:vaults"]),
-  poolLeft: async (perDay: number) => Math.max(0, perDay - Number((await redis<string | null>(["GET", spentKey()])) ?? 0)),
-  /** Only ever called by the one round that holds the lock. */
-  async poolSpend(count: number) {
-    const spent = Number((await redis<string | null>(["GET", spentKey()])) ?? 0);
-    await redis(["SET", spentKey(), String(spent + count), "EX", 2 * 86_400]);
-  },
+  poolPace: async () =>
+    JSON.parse((await redis<string | null>(["GET", paceKey()])) ?? '{"rounds":0,"last":0}') as { rounds: number; last: number },
+  setPoolPace: (pace: { rounds: number; last: number }) => redis(["SET", paceKey(), JSON.stringify(pace), "EX", 2 * 86_400]),
 
   watch: (vault: string) => redis(["SADD", "bai:vaults", v(vault)]),
   unwatch: (vault: string) => redis(["SREM", "bai:vaults", v(vault)]),
@@ -100,6 +97,13 @@ export const store = {
       if (!had || m.from < had.from) byChat.set(m.chatId, m); // joining again never makes anyone wait longer
     }
     return [...byChat.values()];
+  },
+  /** A guardian vouched for this person: they hear about alarms from now on. */
+  async confirmMember(vault: string, tag: string) {
+    const member = (await store.members(vault)).find((m) => m.tag === tag && m.held);
+    if (!member || !(await store.removeMember(vault, tag))) return false;
+    await store.addChat(vault, { ...member, held: false, from: Date.now() });
+    return true;
   },
   /** Takes everyone with this tag off the list. True if someone was. */
   async removeMember(vault: string, tag: string) {

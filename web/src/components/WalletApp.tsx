@@ -44,7 +44,7 @@ import { Button, Frame, line, Pill, Row, short, SubHeader } from "@/components/w
 import { pingBluffAi } from "@/lib/bluffai/client";
 import { bindSecret, currentLocation, deriveSecret, PIN_DIGITS } from "@/lib/credential";
 import { type Fhevm, getFhevm, userDecrypt } from "@/lib/fhe";
-import { collectGas, joinPool, POOL, POOL_ABI, POOL_AMOUNTS, poolOn } from "@/lib/pool/pool";
+import { collectGas, joinPool, overdue, POOL, POOL_ABI, POOL_AMOUNTS, poolOn } from "@/lib/pool/pool";
 import { CHAIN, DECIMALS, FEES, REGISTRY_ABI, TEST_FUNDS, TEST_FUNDS_ABI, VAULT as DEFAULT_VAULT, VAULT_ABI } from "@/lib/vault";
 import { activeOf, saveActive, saveVaults, type SavedVault, vaultsOf } from "@/lib/vaultList";
 
@@ -431,7 +431,10 @@ export function WalletApp() {
       .catch(() => setVerified(undefined));
   }, [pc, vault.token, vault.registry]);
 
-  const amountOk = /^\d+(\.\d{1,6})?$/u.test(amount) && Number(amount) > 0;
+  const amountTyped = /^\d+(\.\d{1,6})?$/u.test(amount) && Number(amount) > 0;
+  // Like any wallet: with a balance on screen, no more than that. The same rule whichever PIN showed it.
+  const tooMuch = amountTyped && balance !== undefined && parseUnits(amount, DECIMALS) > balance;
+  const amountOk = amountTyped && !tooMuch;
   const toOk =
     isAddress(to) && ![vaultAddr, vault.token ?? ""].some((a) => a.toLowerCase() === to.toLowerCase());
   const credential = usePhrase ? phrase : pin;
@@ -540,9 +543,14 @@ export function WalletApp() {
   };
 
   const payIn = usePayIn(pc, walletClient as never, address);
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (screen !== "add" || !poolOn || !pc || vault.older) return;
+    overdue(pc, vaultAddr).then(setLate, () => setLate(false));
+  }, [screen, pc, vault.older, vaultAddr]);
   const addPrivately = async () => {
     if (!(await payIn.pay(vaultAddr))) return;
-    toast.success("On its way. It arrives in a few minutes.");
+    toast.success("On its way. It arrives in about 5 minutes.");
     setBalance(undefined);
     setScreen("home");
   };
@@ -573,6 +581,7 @@ export function WalletApp() {
       const receipt = await pc.waitForTransactionReceipt({ hash });
       if (receipt.status !== "success") throw new Error("Didn't go through. Try again.");
       setBalance(undefined);
+      setLate(false);
       toast.success("Collected");
     } catch (e) {
       toast.error(errorText(e, "Couldn't collect"));
@@ -889,42 +898,41 @@ export function WalletApp() {
     const working = busy || Boolean(payIn.progress);
     return (
       <Frame header={<SubHeader title="Add funds" onBack={working ? undefined : () => setScreen("home")} />}>
-        <div className="flex flex-col items-center gap-2 pt-2">
-          <Coin confidential size={56} />
-          <span className="text-5xl font-semibold tracking-[-.03em]">
-            {POOL_AMOUNTS[payIn.size].toLocaleString("en-US")}
-          </span>
-          <span className="text-xs text-dim">Test USDC · free on testnet</span>
-        </div>
-        <AmountPicker size={payIn.size} onPick={payIn.setSize} disabled={working} />
-        <div className="flex flex-col">
-          <Row k="Goes through" v="Shared pool" sub="nobody sees whose it is" />
-          <Row k="Arrives" v="In a few minutes" />
-          <Row k="Network fee" v="≈ 0.0001 tBNB" sub="1 confirmation" />
-        </div>
-        <button
-          type="button"
-          onClick={() => void copyFundLink()}
-          className={`flex items-center justify-between gap-3 rounded-2xl border ${line} p-4 text-left hover:border-chalk/40`}
-        >
-          <span className="flex flex-col gap-0.5">
-            <span className="text-sm font-semibold">Pay from another wallet</span>
-            <span className="text-xs text-dim">More private: your usual wallet stays out of it.</span>
-          </span>
-          <Copy className="size-[18px] shrink-0 text-dim" aria-hidden="true" />
-        </button>
-        <div className="mt-auto flex flex-col gap-3">
-          <Button onClick={() => void addPrivately()} disabled={working}>
-            {payIn.progress ? `${payIn.progress}…` : "Add funds"}
+        <div className={`flex flex-col gap-4 rounded-3xl border ${line} p-5`}>
+          <div className="flex flex-col gap-1">
+            <span className="text-xl font-semibold">From another wallet</span>
+            <span className="text-sm text-dim">Most private. It goes through a shared pool, so nobody sees it was for you.</span>
+          </div>
+          <Button onClick={() => void copyFundLink()} disabled={working}>
+            <span className="inline-flex items-center justify-center gap-2">
+              <Copy className="size-[18px]" aria-hidden="true" />
+              Copy private link
+            </span>
           </Button>
-          <button
-            type="button"
-            onClick={() => void collectNow()}
-            disabled={working}
-            className="py-1 text-sm text-dim hover:text-chalk disabled:opacity-40"
-          >
-            {busy ? "Collecting…" : "Not here yet? Collect it now"}
-          </button>
+        </div>
+        <div className={`flex flex-col gap-4 rounded-3xl border ${line} p-5`}>
+          <div className="flex flex-col gap-1">
+            <span className="text-xl font-semibold">From this one</span>
+            <span className="text-sm text-dim">Quicker, but people can see this wallet paid into the pool.</span>
+          </div>
+          <AmountPicker size={payIn.size} onPick={payIn.setSize} disabled={working} />
+          <Button ghost onClick={() => void addPrivately()} disabled={working}>
+            {payIn.progress ? `${payIn.progress}…` : `Pay in ${POOL_AMOUNTS[payIn.size].toLocaleString("en-US")} USDC`}
+          </Button>
+          <span className="text-center text-xs text-dim">Test USDC · free on testnet · 1 confirmation</span>
+        </div>
+        <div className="mt-auto flex flex-col gap-3 text-center">
+          <span className="text-sm text-dim">Arrives in about 5 minutes.</span>
+          {late && (
+            <button
+              type="button"
+              onClick={() => void collectNow()}
+              disabled={working}
+              className="py-1 text-sm font-semibold text-teal hover:text-chalk disabled:opacity-40"
+            >
+              {busy ? "Collecting…" : "Something is late. Collect it yourself"}
+            </button>
+          )}
         </div>
       </Frame>
     );
@@ -1024,7 +1032,11 @@ export function WalletApp() {
             <span className="shrink-0 font-semibold">cUSDC</span>
           </span>
           <span className="flex items-center justify-between text-sm text-dim">
-            <span className="font-mono text-xs">Amount stays encrypted</span>
+            {tooMuch ? (
+              <span className="text-xs text-alarm">Not enough balance</span>
+            ) : (
+              <span className="font-mono text-xs">Amount stays encrypted</span>
+            )}
             {balance === undefined ? (
               <span>Balance hidden</span>
             ) : (

@@ -2,13 +2,14 @@ import "server-only";
 
 import { bscTestnet as fheBscTestnet } from "@fhevm/sdk/chains";
 import { createFhevmDecryptClient, hasFhevmRuntimeConfig, setFhevmRuntimeConfig } from "@fhevm/sdk/viem";
-import { BaseError, ContractFunctionRevertedError, createPublicClient, createWalletClient, formatEther, http, parseAbi, type PublicClient } from "viem";
+import { BaseError, ContractFunctionRevertedError, createPublicClient, createWalletClient, formatEther, http, type PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
+import { isClone } from "@/lib/clone";
 import { unpackLocation, unpackNote } from "@/lib/credential";
 import { userDecrypt } from "@/lib/fhe";
 import { CANCEL, ownerChanges, readStopState, untouched } from "@/lib/stop";
-import { CHAIN, FACTORY, FEES, VAULT_ABI } from "@/lib/vault";
+import { CHAIN, FEES, VAULT_ABI } from "@/lib/vault";
 
 import { checkVault, type Deps } from "./check";
 import { bluffAi } from "./config";
@@ -45,26 +46,14 @@ const read = <T>(vault: `0x${string}`, functionName: string, args: readonly unkn
 const GAS_LIMIT = 1_500_000n;
 
 const genuine = new Map<string, boolean>();
-let implementation: `0x${string}` | undefined;
-/**
- * True only for a vault our factory made: its code is exactly a clone of the factory's vault, and only
- * the factory can set one up. Anyone can post any address here, and a made-up contract could
- * otherwise claim Bluff AI as its guardian and burn the gas of every call it answers.
- */
+/** Anyone can post any address here, and a made-up contract could otherwise claim Bluff AI as its guardian and
+ * burn the gas of every call it answers. So only wallets from our own factory count. */
 export async function isBluffVault(vault: `0x${string}`): Promise<boolean> {
   const key = vault.toLowerCase();
   const known = genuine.get(key);
   if (known !== undefined) return known;
-  if (/^0x0+$/u.test(FACTORY)) return false;
-  implementation ??= await publicClient.readContract({
-    address: FACTORY,
-    abi: parseAbi(["function implementation() view returns (address)"]),
-    functionName: "implementation",
-  });
-  const code = await publicClient.getCode({ address: vault });
-  if (!code) return false; // not there yet: ask again next time
-  const clone = `0x363d3d373d3d3d363d73${implementation.slice(2)}5af43d82803e903d91602b57fd5bf3`;
-  const ok = code.toLowerCase() === clone.toLowerCase();
+  const ok = await isClone(publicClient, vault);
+  if (ok === undefined) return false; // not there yet: ask again next time
   if (genuine.size > 5000) genuine.clear();
   genuine.set(key, ok);
   return ok;

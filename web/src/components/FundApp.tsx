@@ -1,5 +1,6 @@
 "use client";
 
+import { useQuery } from "@tanstack/react-query";
 import { Check } from "lucide-react";
 import { useEffect, useState } from "react";
 import { isAddress, type PublicClient } from "viem";
@@ -9,6 +10,7 @@ import { Logo } from "@/components/Logo";
 import { AmountPicker, usePayIn } from "@/components/PayIn";
 import { openWalletPicker } from "@/components/Providers";
 import { Button, Frame, Row, short } from "@/components/walletUi";
+import { isClone } from "@/lib/clone";
 import { POOL_AMOUNTS, poolOn } from "@/lib/pool/pool";
 import { CHAIN, VAULT_ABI } from "@/lib/vault";
 
@@ -42,6 +44,12 @@ export function FundApp() {
     chainId: CHAIN.id,
     query: { enabled: Boolean(vault) },
   });
+  // Money paid in for anything else could never be collected, so check before offering to pay.
+  const { data: real } = useQuery({
+    queryKey: ["is-clone", vault],
+    enabled: Boolean(vault && pc),
+    queryFn: async () => (await isClone(pc!, vault!)) === true,
+  });
   const { size, setSize, progress, pay } = usePayIn(pc, wallet as never, address);
   const [paid, setPaid] = useState(false);
   const own = Boolean(address && owner && owner.toLowerCase() === address.toLowerCase());
@@ -57,12 +65,12 @@ export function FundApp() {
     </Frame>
   );
 
-  if (vault === undefined) return page("One moment…", "");
-  if (vault === null || !poolOn) return page("This link doesn't work.", "Ask for a new one from Add funds.");
+  if (vault === undefined || (vault && poolOn && real === undefined)) return page("One moment…", "");
+  if (vault === null || !poolOn || !real) return page("This link doesn't work.", "Ask for a new one from Add funds.");
   if (paid) {
     return page(
       "Paid in.",
-      "It arrives in a few minutes. Nobody can see which wallet it's for.",
+      "It arrives in about 5 minutes. Nobody can see which wallet it's for.",
       <span className="mx-auto grid size-20 place-items-center rounded-full bg-teal text-void">
         <Check className="size-10" aria-hidden="true" />
       </span>,

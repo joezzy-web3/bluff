@@ -2,12 +2,13 @@
 //
 // Whoever holds the owner's phone can make an invite, so a new name isn't trusted at once: except on a
 // wallet's first day, it waits three days, only ever hears about alarms that start after that, and
-// everyone already on the list is told and can remove it. The answer never depends on the alarm.
+// everyone already on the list is told and can remove it. If nobody trusted is on the list to be told, a
+// guardian has to confirm the newcomer on the Guardian page. The answer never depends on the alarm.
 
 const DAY = 86_400_000;
 export const JOIN_WAIT = 3 * DAY;
 
-type Member = { chatId: string; from: number; tag: string };
+type Member = { chatId: string; from: number; tag: string; name?: string; held?: boolean };
 
 export type JoinDeps = {
   inviteVault: (code: string) => Promise<string | null>;
@@ -44,13 +45,19 @@ export async function handleMessage(chatId: string, name: string, text: string, 
 
   const now = d.now();
   const firstDay = now - (await d.createdAt(vault)) < DAY;
-  const member = { chatId, from: firstDay ? now : now + JOIN_WAIT, tag: d.newTag() };
+  const held = !firstDay && !others.some((m) => !m.held && m.from <= now);
+  const from = held ? Number.MAX_SAFE_INTEGER : firstDay ? now : now + JOIN_WAIT;
+  const member = { chatId, from, tag: d.newTag(), name, held };
   await d.saveTag(member.tag, vault);
   await d.addChat(vault, member);
   await d.send(
     chatId,
     "You're on the list. Bluff AI will message you here only if your friend is ever forced to pay. " +
-      (firstDay ? "" : "For their safety, your alerts start in 3 days. ") +
+      (held
+        ? "One of their guardians has to confirm you first, on the Guardian page. "
+        : firstDay
+          ? ""
+          : "For their safety, your alerts start in 3 days. ") +
       "Keep this chat; you don't need to do anything else.",
   );
   await Promise.all(

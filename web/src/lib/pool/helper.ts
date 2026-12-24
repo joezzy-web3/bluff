@@ -14,13 +14,12 @@ import { runRound } from "./round";
 const RPC = process.env.NEXT_PUBLIC_BSC_RPC_URL ?? "https://data-seed-prebsc-1-s1.bnbchain.org:8545";
 /** Pays the gas for everyone's collects and nothing else: its own key, so it can never use up Bluff AI's. */
 const key = process.env.POOL_HELPER_KEY as `0x${string}` | undefined;
-const PER_DAY = 300;
 const PRICE = { maxPriorityFeePerGas: 110_000_000n, maxFeePerGas: 160_000_000n } as const;
 
 export const helperReady = () =>
   Boolean(poolOn && key && (process.env.NODE_ENV !== "production" || (bluffAi.storeUrl && bluffAi.storeToken)));
 
-/** One round at a time. Safe to call often: with no new deposit it only reads. */
+/** One round at a time, called by the timer. With no new deposit it only reads. */
 export async function collectForAll(): Promise<void> {
   if (!helperReady() || !(await store.lock("pool"))) return;
   try {
@@ -56,8 +55,9 @@ export async function collectForAll(): Promise<void> {
           }),
         );
       },
-      budget: () => store.poolLeft(PER_DAY),
-      spend: (count) => store.poolSpend(count),
+      pace: () => store.poolPace(),
+      setPace: (pace) => store.setPoolPace(pace),
+      now: () => Date.now(),
       random: () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32,
     });
     await Promise.all(hashes.map((hash) => publicClient.waitForTransactionReceipt({ hash, timeout: 30_000 })));

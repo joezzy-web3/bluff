@@ -18,6 +18,7 @@ import {
 } from "wagmi";
 
 import { useFamilyInvite } from "@/components/FamilyInvite";
+import { FamilyWaiting } from "@/components/FamilyWaiting";
 import { Logo } from "@/components/Logo";
 import { openWalletPicker } from "@/components/Providers";
 import { SiteLinks } from "@/components/SiteLinks";
@@ -456,14 +457,15 @@ export function GuardianApp() {
       return { owners: owners.map((c, i) => ({ ...c, mine: objected[i] })), limits };
     },
   });
-  const family = useQuery({
+  const familyQuery = useQuery({
     queryKey: ["family", vaultAddr],
     enabled: isGuardian,
     queryFn: async () => {
       const res = await fetch(`/api/bluff-ai/family?vault=${vaultAddr}`);
-      return (res.ok ? await res.json() : {}) as { people?: number; waiting?: number };
+      return (res.ok ? await res.json() : {}) as { people?: number; waiting?: number; held?: number };
     },
-  }).data;
+  });
+  const family = familyQuery.data;
 
   /** The limits in a proposal, once this guardian has opened them. */
   const [opened, setOpened] = useState<Record<string, [string, string]>>({});
@@ -740,6 +742,15 @@ export function GuardianApp() {
         );
       })}
 
+      {Boolean(family?.held) && (
+        <FamilyWaiting
+          vault={vaultAddr}
+          guardian={me as `0x${string}`}
+          signer={(helper ?? walletClient) as never}
+          count={family?.held ?? 0}
+          onChange={() => void familyQuery.refetch()}
+        />
+      )}
       {family?.people !== undefined && (
         <p className="font-mono text-sm text-dim">
           Bluff AI tells {family.people} {family.people === 1 ? "person" : "people"} in the family.
