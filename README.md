@@ -139,7 +139,7 @@ Anyone (/fund) ─────► BluffPool ──► your vault    ◄───
 
 ## Testing and review
 
-- **113 contract tests** and **31 tests** for Bluff AI and the pool's timer.
+- **113 contract tests** and **43 tests** for Bluff AI, the pool's timer and the location.
 - **Four rounds of outside review** by other AI models, each given the code and asked to break it. We fixed what they
   found. The last round found nothing critical or high and asked for no contract change. A human audit comes before any
   mainnet money.
@@ -154,6 +154,7 @@ Anyone (/fund) ─────► BluffPool ──► your vault    ◄───
   pressing it. The wait leaves time for both.
 - **A wrong PIN is quiet on a balance look and loud on a send.** At home, a wrong PIN on a look is a typo. When money is
   about to move, it isn't worth the risk.
+- **Location is agreed to in calm.** The phone asks once, in setup, never during a send with someone watching.
 - **Location goes with each look and send, never in between.** Only alert contacts can open it, and only once the alarm
   is on, so nobody can follow you day to day.
 - **Two of three guardians.** One lost or dishonest guardian can't freeze or empty your wallet. Two together can move
@@ -174,7 +175,7 @@ npm run check:deploy    # is the live code this code?
 
 cd web
 npm install
-npm run test:bluff-ai   # 31 tests
+npm run test:bluff-ai   # 43 tests
 npm run dev
 ```
 

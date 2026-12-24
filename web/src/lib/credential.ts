@@ -1,6 +1,8 @@
 import { argon2id } from "hash-wasm";
 import { encodeAbiParameters, keccak256, toHex } from "viem";
 
+import { locate } from "@/lib/location";
+
 // The browser twin of lib/credential.ts in the repo root. The two must derive the same secret,
 // or a PIN set up from the scripts would not match one typed here.
 
@@ -55,24 +57,10 @@ export function packLocation(lat: number, lon: number): bigint {
   return (BigInt(Math.round((lat + 90) * 1e5)) << 32n) | BigInt(Math.round((lon + 180) * 1e5));
 }
 
-/** The device location, or 0,0 after a short wait. Every request carries one either way. */
-export function currentLocation(timeoutMs = 4000): Promise<bigint> {
-  return new Promise((resolve) => {
-    const fallback = () => resolve(packLocation(0, 0));
-    if (typeof navigator === "undefined" || !("geolocation" in navigator)) return fallback();
-    const timer = setTimeout(fallback, timeoutMs + 500);
-    navigator.geolocation.getCurrentPosition(
-      (p) => {
-        clearTimeout(timer);
-        resolve(packLocation(p.coords.latitude, p.coords.longitude));
-      },
-      () => {
-        clearTimeout(timer);
-        fallback();
-      },
-      { timeout: timeoutMs, maximumAge: 60_000 },
-    );
-  });
+/** The phone's place for the vault, or 0,0 when there is none. Every request carries one either way. */
+export async function currentLocation(): Promise<bigint> {
+  const at = await locate();
+  return packLocation(at?.lat ?? 0, at?.lon ?? 0);
 }
 
 /** Reverses the vault's location packing. Returns undefined for an empty slot. */

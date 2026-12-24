@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:bluff-ai": "node --experimental-strip-types --no-warnings --test tests/bluff-ai.test.mjs"
+    "test:bluff-ai": "node --experimental-strip-types --no-warnings --test tests/*.test.mjs"
   },
   "dependencies": {
     "@fhevm/sdk": "^0.14.9",

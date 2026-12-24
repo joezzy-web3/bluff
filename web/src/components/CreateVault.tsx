@@ -1,6 +1,6 @@
 "use client";
 
-import { Bot, Check, ChevronLeft, Copy, Delete, EyeOff, Lock, MessageSquareWarning, ShieldAlert, Sparkles, Users } from "lucide-react";
+import { Bot, Check, ChevronLeft, Copy, Delete, EyeOff, Lock, MapPin, MessageSquareWarning, ShieldAlert, Sparkles, Users } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { isAddress, parseUnits, type PublicClient, zeroAddress } from "viem";
@@ -9,6 +9,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { line, short } from "@/components/walletUi";
 import { deriveSecret, duressProblem, packNote, pinProblem } from "@/lib/credential";
 import { getFhevm } from "@/lib/fhe";
+import { type LocationStatus, locationStatus, turnOffLocation, turnOnLocation } from "@/lib/location";
 import { CHAIN, DECIMALS, FACTORY, FEES, TOKEN } from "@/lib/vault";
 import { useFamilyInvite } from "@/components/FamilyInvite";
 import { useBluffAi } from "@/lib/bluffai/client";
@@ -282,6 +283,11 @@ export function CreateVault({
   const [pinError, setPinError] = useState<string>();
   const [note, setNote] = useState("I'm being forced to pay. Call the police.");
   const [name, setName] = useState("My wallet");
+  const [place, setPlace] = useState<LocationStatus>("off");
+  const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    if (step === "note") void locationStatus().then(setPlace);
+  }, [step]);
   const [done, setDone] = useState(0); // steps finished: 0..2
   const [running, setRunning] = useState(false);
   const [vaultAddr, setVaultAddr] = useState<`0x${string}`>();
@@ -313,6 +319,7 @@ export function CreateVault({
   // The vault answers a mistyped PIN with a random amount under 268.43, so the pocket stays in that range.
   const pocketOk = /^\d{1,3}(\.\d{1,2})?$/u.test(pocket) && Number(pocket) > 0 && Number(pocket) <= 250;
 
+  const placeOn = place === "on" || place === "no-signal";
   const noteBytes = new TextEncoder().encode(note).length;
   const noteOk = note.trim().length > 0 && noteBytes <= 128 && name.length > 0;
 
@@ -780,6 +787,43 @@ export function CreateVault({
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={placeOn}
+          disabled={asking}
+          onClick={() => {
+            if (placeOn) return setPlace(turnOffLocation());
+            setAsking(true);
+            void turnOnLocation()
+              .then(setPlace)
+              .finally(() => setAsking(false));
+          }}
+          className={`mt-5 flex w-full items-center gap-3.5 rounded-[20px] border-2 bg-void p-4 text-left ${
+            placeOn ? "border-teal/60" : "border-chalk/10 hover:border-chalk/25"
+          }`}
+        >
+          <span className="grid size-11 shrink-0 place-items-center rounded-[14px] bg-chalk/5" aria-hidden="true">
+            <MapPin className="size-[22px] text-teal" />
+          </span>
+          <span className="flex flex-1 flex-col gap-0.5">
+            <span className="font-semibold">Send my location</span>
+            <span className={`min-h-[39px] text-[13px] ${place === "blocked" && !asking ? "text-alarm" : "text-dim"}`} aria-live="polite">
+              {asking
+                ? "Finding you…"
+                : place === "blocked"
+                  ? "Blocked. Allow it in your browser."
+                  : place === "no-signal"
+                    ? "Allowed, but no signal yet."
+                    : placeOn
+                      ? "On. It won't ask again."
+                      : "Allow it now, so it never asks when you're forced."}
+            </span>
+          </span>
+          <span className={`relative h-7 w-12 shrink-0 rounded-full transition ${placeOn ? "bg-teal" : "bg-chalk/15"}`} aria-hidden="true">
+            <span className={`absolute top-1 size-5 rounded-full bg-void transition-all ${placeOn ? "left-6" : "left-1"}`} />
+          </span>
+        </button>
         <div className="pt-5">
           <Field label="Name on this device" value={name} onChange={setName} />
         </div>

@@ -16,6 +16,7 @@ import { bluffAi } from "./config";
 import { writeMessage } from "./message";
 import { store } from "./store";
 import { sendTelegram } from "./telegram";
+import { decryptMs, takeTurn, type Turn } from "./turn";
 
 const RPC = process.env.NEXT_PUBLIC_BSC_RPC_URL ?? "https://data-seed-prebsc-1-s1.bnbchain.org:8545";
 const ZERO = /^0x0{64}$/u;
@@ -60,17 +61,24 @@ export async function isBluffVault(vault: `0x${string}`): Promise<boolean> {
 }
 
 /** One check of one vault at a time, so a ping and the timer can't both act on the same alarm. */
-export async function runCheck(vault: `0x${string}`): Promise<string> {
+export async function runCheck(vault: `0x${string}`, from: "ping" | "timer"): Promise<string> {
   if (!(await isBluffVault(vault))) {
     await store.unwatch(vault);
     return "not-watched";
   }
-  if (!(await store.lock(vault))) return "busy";
-  try {
-    return (await checkVault(vault, liveDeps(vault))).state;
-  } finally {
-    await store.unlock(vault);
-  }
+  const turn: Turn = {
+    lock: () => store.lock(vault),
+    unlock: () => store.unlock(vault),
+    queue: () => store.queue(vault),
+    leaveQueue: () => store.leaveQueue(vault),
+    tries: () => store.tries(vault),
+    setTries: (n) => store.setTries(vault, n),
+    resting: () => store.resting(vault),
+    rest: (seconds) => store.rest(vault, seconds),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    now: () => Date.now(),
+  };
+  return takeTurn(turn, from, async (msLeft) => (await checkVault(vault, liveDeps(vault, decryptMs(msLeft)))).state);
 }
 
 /** A transaction that was mined but failed is a failure: the next check tries again. */
@@ -84,7 +92,7 @@ async function mined(hash: `0x${string}`) {
 }
 
 /** The real-world pieces for checkVault: this chain, Zama's relayer, the store, Telegram, the model. */
-export function liveDeps(vault: `0x${string}`): Deps {
+export function liveDeps(vault: `0x${string}`, limitMs: number): Deps {
   const contact = privateKeyToAccount(bluffAi.contactKey!);
   const guardian = privateKeyToAccount(bluffAi.guardianKey!);
   const wallet = createWalletClient({ account: guardian, chain: CHAIN, transport: http(RPC) });
@@ -113,8 +121,8 @@ export function liveDeps(vault: `0x${string}`): Deps {
         "alertHandles",
       );
       const extra = [...note, first, latest].some((h) => ZERO.test(h)) ? [] : [...note, first, latest];
-      // Well inside the 60 s a check gets. If Zama isn't ready, this fails and the next check tries again.
-      const values = await userDecrypt(client, [latch, payment, ...extra], vault, signer as never, { waitMs: 20_000, limitMs: 40_000 });
+      // Starting over throws away the wait so far, so this gives Zama nearly all the time a check has.
+      const values = await userDecrypt(client, [latch, payment, ...extra], vault, signer as never, { waitMs: limitMs - 30_000, limitMs });
       const [raised, forced] = [values[0] === true, values[1] === true];
       if (!raised || values.length !== 8) return { raised, forced, alert: {} };
       return {

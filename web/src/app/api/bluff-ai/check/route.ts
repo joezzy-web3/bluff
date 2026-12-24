@@ -4,7 +4,7 @@ import { isAddress } from "viem";
 import { runCheck } from "@/lib/bluffai/chain";
 import { bluffAiReady } from "@/lib/bluffai/config";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // The wallet pings this after every send, real or fake. The answer is always the same and comes
 // back at once; the actual check runs afterwards, so nothing about the alarm leaks to the caller.
@@ -14,7 +14,7 @@ export async function POST(req: Request) {
     after(async () => {
       const started = Date.now();
       try {
-        await runCheck(vault);
+        await runCheck(vault, "ping");
         console.log(`[bluff-ai] check finished in ${Date.now() - started} ms`); // never the outcome
       } catch (e) {
         console.error("[bluff-ai] check failed", (e as Error).message);

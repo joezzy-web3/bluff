@@ -26,6 +26,7 @@ import { useBluffAiOn } from "@/lib/bluffai/client";
 import { unpackLocation, unpackNote } from "@/lib/credential";
 import { CANCEL, limitChanges, type MoveState, ownerChanges, readMoveState, readStopState, type StopState, SWEEP, untouched } from "@/lib/stop";
 import { getFhevm, userDecrypt } from "@/lib/fhe";
+import { type LocationStatus, locationStatus, turnOnLocation } from "@/lib/location";
 import { CHAIN, DECIMALS, FEES, VAULT, VAULT_ABI } from "@/lib/vault";
 import { activeOf, type SavedVault, vaultsOf } from "@/lib/vaultList";
 
@@ -373,8 +374,47 @@ function ShareWithPeople({
             <dd>{v}</dd>
           </div>
         ))}
+        <LocationRow />
       </dl>
     </>
+  );
+}
+
+/** Whether this phone will put the owner's place in an alarm. Here, not in the wallet, for the same reason. */
+function LocationRow() {
+  const [place, setPlace] = useState<LocationStatus>();
+  const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    void locationStatus().then(setPlace);
+  }, []);
+  const turnOn = async () => {
+    setAsking(true);
+    const now = await turnOnLocation();
+    setPlace(now === "no-signal" ? "on" : now);
+    setAsking(false);
+    if (now === "blocked") toast.error("Allow location for this site in your browser or phone settings.");
+    if (now === "no-signal") toast("Location is on, but your phone has no signal for it yet.");
+  };
+  return (
+    <div className="flex justify-between gap-4">
+      <dt className="text-dim">Location in an alarm</dt>
+      <dd>
+        {place === undefined ? (
+          "…"
+        ) : place === "on" ? (
+          "On"
+        ) : (
+          <button
+            type="button"
+            onClick={() => void turnOn()}
+            disabled={asking}
+            className="-my-2 py-2 text-gold underline underline-offset-4 disabled:opacity-60"
+          >
+            {asking ? "Finding you…" : place === "blocked" ? "Blocked. Try again" : "Off. Turn on"}
+          </button>
+        )}
+      </dd>
+    </div>
   );
 }
 

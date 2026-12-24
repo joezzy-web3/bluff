@@ -79,8 +79,17 @@ export const store = {
   watch: (vault: string) => redis(["SADD", "bai:vaults", v(vault)]),
   unwatch: (vault: string) => redis(["SREM", "bai:vaults", v(vault)]),
   /** Held for one check, and for 20 seconds after it, so nobody can keep a vault's checks running non-stop. */
-  lock: async (vault: string) => (await redis<string | null>(["SET", `bai:lock:${v(vault)}`, "1", "NX", "EX", 65])) === "OK",
+  lock: async (vault: string) => (await redis<string | null>(["SET", `bai:lock:${v(vault)}`, "1", "NX", "EX", 305])) === "OK",
   unlock: (vault: string) => redis(["SET", `bai:lock:${v(vault)}`, "1", "EX", 20]),
+  /** The one place behind a running check. */
+  queue: async (vault: string) => (await redis<string | null>(["SET", `bai:queue:${v(vault)}`, "1", "NX", "EX", 300])) === "OK",
+  leaveQueue: (vault: string) => redis(["DEL", `bai:queue:${v(vault)}`]),
+  /** Checks that failed in a row, and a pause for the timer when there were many. */
+  tries: async (vault: string) => Number((await redis<string | null>(["GET", `bai:tries:${v(vault)}`])) ?? 0),
+  setTries: (vault: string, n: number) => redis(["SET", `bai:tries:${v(vault)}`, String(n), "EX", 86_400]),
+  resting: async (vault: string) => (await redis<string | null>(["GET", `bai:rest:${v(vault)}`])) !== null,
+  rest: (vault: string, seconds: number) =>
+    redis(seconds > 0 ? ["SET", `bai:rest:${v(vault)}`, "1", "EX", seconds] : ["DEL", `bai:rest:${v(vault)}`]),
   watched: () => redis<string[]>(["SMEMBERS", "bai:vaults"]),
 
   /** Someone joined via the bot. Their chat is kept sealed, with the time from which they are told things. */
@@ -142,9 +151,9 @@ export const store = {
     return false;
   },
 
-  /** Takes the right to tell one person about one alarm. It lapses in 2 minutes unless settled. */
+  /** Takes the right to tell one person about one alarm. It lapses in 5 minutes unless settled. */
   async claimAlert(vault: string, event: string, chatId: string) {
-    return (await redis<string | null>(["SET", await sentKey(vault, event, chatId), "sending", "NX", "EX", 120])) === "OK";
+    return (await redis<string | null>(["SET", await sentKey(vault, event, chatId), "sending", "NX", "EX", 305])) === "OK";
   },
   /** Sent: never tell them again. Not sent: free it for the next check. */
   async settleAlert(vault: string, event: string, chatId: string, sent: boolean) {

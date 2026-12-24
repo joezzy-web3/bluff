@@ -43,6 +43,7 @@ import { openWalletPicker } from "@/components/Providers";
 import { Button, Frame, line, Pill, Row, short, SubHeader } from "@/components/walletUi";
 import { pingBluffAi } from "@/lib/bluffai/client";
 import { bindSecret, currentLocation, deriveSecret, PIN_DIGITS } from "@/lib/credential";
+import { warmLocation } from "@/lib/location";
 import { type Fhevm, getFhevm, userDecrypt } from "@/lib/fhe";
 import { collectGas, joinPool, overdue, POOL, POOL_ABI, POOL_AMOUNTS, poolOn } from "@/lib/pool/pool";
 import { CHAIN, DECIMALS, FEES, REGISTRY_ABI, TEST_FUNDS, TEST_FUNDS_ABI, VAULT as DEFAULT_VAULT, VAULT_ABI } from "@/lib/vault";
@@ -412,6 +413,17 @@ export function WalletApp() {
   useEffect(() => {
     if (isOwner && pc) void getFhevm(pc).catch(() => undefined);
   }, [isOwner, pc]);
+
+  // Find the phone's place early, and again whenever the wallet comes back into view.
+  useEffect(() => {
+    if (!isOwner) return;
+    const warm = () => {
+      if (document.visibilityState === "visible") void warmLocation();
+    };
+    warm();
+    document.addEventListener("visibilitychange", warm);
+    return () => document.removeEventListener("visibilitychange", warm);
+  }, [isOwner]);
 
   // The pool's helper collects for every wallet at once, so each one signs up on opening, not on paying in.
   useEffect(() => {

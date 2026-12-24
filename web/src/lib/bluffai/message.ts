@@ -23,7 +23,7 @@ function details(a: Alert): string {
   const lines: string[] = [];
   if (a.note) lines.push(`Their note: “${a.note}”`);
   const where = map(a.latest) ?? map(a.first);
-  if (where) lines.push(`Last location: ${where}`);
+  lines.push(where ? `Last location: ${where}` : "Location: their phone didn't share it.");
   lines.push(
     "Don't call their phone: it could alert the person with them.",
     "Contact the police and their guardians.",
