@@ -34,3 +34,7 @@ ignition/parameters/bscTestnet.json
 
 # downloaded FHE key cache
 .cache/
+
+# Cloudflare local state and secrets
+.wrangler/
+.dev.vars

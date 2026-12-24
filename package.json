@@ -46,7 +46,8 @@
     "verify:sepolia": "hardhat verify --network sepolia",
     "mcp": "tsx mcp/bluff-mcp.ts",
     "record": "hardhat run scripts/record.ts",
-    "bluff-ai:setup": "node scripts/bluff-ai-setup.mjs"
+    "bluff-ai:setup": "node scripts/bluff-ai-setup.mjs",
+    "bluff-ai:cloudflare": "bash scripts/bluff-ai-cloudflare.sh"
   },
   "dependencies": {
     "@fhevm/solidity": "^0.14.9",
