@@ -196,7 +196,7 @@ function RestOfMoney({
           ? `Moved on ${new Date(movedAt * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}`
           : "Still in the wallet";
   return (
-    <Hud className="flex min-h-[368px] flex-col p-6">
+    <Hud className={`flex flex-col p-6 ${readOnly ? "" : "min-h-[368px]"}`}>
       <span>REST OF THE MONEY:</span>
       <div className="mt-2 font-sans text-2xl font-medium">{title}</div>
       <p className="mt-3 text-dim">To their recovery address</p>
